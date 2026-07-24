@@ -316,3 +316,10 @@ main { padding: 32px 20px 64px; }
 .visibility-private { background: #f1eee6; color: #7a6f52; }
 .visibility-friends { background: var(--pistachio-mist); color: var(--pistachio-dark); }
 .visibility-public { background: #e6f0fb; color: #2d6ca6; }
+
+/* ===== Friends list ===== */
+.friend-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.friend-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--cream); }
+.friend-list .friend-name { font-weight: 700; cursor: pointer; }
+.friend-list .friend-name:hover { color: var(--pistachio-dark); }
+.friend-actions { display: flex; gap: 8px; }

@@ -612,6 +612,135 @@
     toast(added ? `Added ${added} sample recipe${added === 1 ? "" : "s"} 🌱` : "Samples already loaded");
   }
 
+  // ---------- Friends ----------
+  let unsubFriends = null;
+  let unsubRequests = null;
+  let friendsCache = [];
+
+  function initFriendsUI() {
+    if (unsubFriends) unsubFriends();
+    if (unsubRequests) unsubRequests();
+    unsubFriends = Cloud.watchFriends(
+      (friends) => { friendsCache = friends; renderFriendsList(); },
+      (err) => console.error(err)
+    );
+    unsubRequests = Cloud.watchIncomingRequests(
+      (requests) => renderFriendRequests(requests),
+      (err) => console.error(err)
+    );
+  }
+
+  function renderFriendsList() {
+    const list = $("#friendsList");
+    if (!list) return;
+    list.innerHTML = friendsCache.length
+      ? friendsCache.map((f) => `
+          <li>
+            <span class="friend-name" data-uid="${esc(f.uid)}">${esc(f.username)}</span>
+          </li>`).join("")
+      : `<li style="color:var(--ink-soft);">No friends yet — add one above.</li>`;
+    $$(".friend-name", list).forEach((el) =>
+      el.addEventListener("click", () => showFriendProfile(el.dataset.uid, el.textContent)));
+  }
+
+  function renderFriendRequests(requests) {
+    const section = $("#friendRequestsSection");
+    const list = $("#friendRequestsList");
+    if (!requests.length) { section.hidden = true; return; }
+    section.hidden = false;
+    list.innerHTML = requests.map((r) => `
+      <li>
+        <span>${esc(r.fromUid)}</span>
+        <span class="friend-actions">
+          <button class="btn btn-primary" data-accept="${esc(r.id)}">Accept</button>
+          <button class="btn btn-ghost" data-decline="${esc(r.id)}">Decline</button>
+        </span>
+      </li>`).join("");
+    list.querySelectorAll("[data-accept]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const req = requests.find((r) => r.id === btn.dataset.accept);
+        Cloud.acceptFriendRequest(req).then(() => toast("Friend added 🌿"));
+      }));
+    list.querySelectorAll("[data-decline]").forEach((btn) =>
+      btn.addEventListener("click", () => Cloud.declineFriendRequest(btn.dataset.decline)));
+  }
+
+  async function submitAddFriend(e) {
+    e.preventDefault();
+    const username = e.target.username.value.trim();
+    $("#friendAddError").hidden = true;
+    if (!username) return;
+    try {
+      const found = await Cloud.lookupUsername(username);
+      if (!found) { $("#friendAddError").textContent = "No user with that username."; $("#friendAddError").hidden = false; return; }
+      if (found.uid === Cloud.getCurrentUser().uid) { $("#friendAddError").textContent = "That's you!"; $("#friendAddError").hidden = false; return; }
+      await Cloud.sendFriendRequest(found.uid);
+      e.target.reset();
+      toast("Friend request sent 📨");
+    } catch (err) {
+      $("#friendAddError").textContent = err.message;
+      $("#friendAddError").hidden = false;
+    }
+  }
+
+  function openFriendsModal() { $("#friendsModal").hidden = false; }
+  function closeFriendsModal() { $("#friendsModal").hidden = true; }
+
+  // ---------- Friend profile page ----------
+  async function showFriendProfile(uid, username) {
+    closeFriendsModal();
+    const friendRecipes = await Cloud.fetchFriendRecipes(uid);
+    const view = $("#recipeView");
+    view.innerHTML = `
+      <button class="back-link" id="backBtn">← Back to all recipes</button>
+      <div class="grid-head">
+        <h1>${esc(username)}'s Recipes</h1>
+        <p class="grid-count">${friendRecipes.length} recipe${friendRecipes.length === 1 ? "" : "s"}</p>
+      </div>
+      <div class="recipe-grid" id="friendGrid"></div>
+    `;
+    $("#gridView").hidden = true;
+    $("#filterbar").style.display = "none";
+    view.hidden = false;
+    $("#backBtn").onclick = goHome;
+
+    const grid = $("#friendGrid");
+    grid.innerHTML = friendRecipes.map((r) => `
+      <article class="card" data-id="${r.id}">
+        <div class="card-photo">
+          ${r.image ? `<img src="${r.image}" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}
+        </div>
+        <div class="card-body">
+          <h3 class="card-title">${esc(r.title)}</h3>
+          ${r.description ? `<p class="card-desc">${esc(r.description)}</p>` : ""}
+        </div>
+      </article>`).join("") || `<p style="color:var(--ink-soft);">Nothing shared with you yet.</p>`;
+
+    $$(".card", grid).forEach((c) => c.addEventListener("click", () => {
+      const r = friendRecipes.find((x) => x.id === c.dataset.id);
+      showReadOnlyRecipe(r);
+    }));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function showReadOnlyRecipe(r) {
+    viewingId = null;
+    const view = $("#recipeView");
+    view.innerHTML = `
+      <button class="back-link" id="backBtn">← Back</button>
+      <div id="recipeBody"></div>
+    `;
+    $("#recipeBody").innerHTML = recipeCardHtml(r);
+    // Read-only: strip every owner-only action, including Add to Collection —
+    // a viewer must never be able to add someone else's recipe into their own
+    // collection (the recipe write rule only lets the recipe's actual owner
+    // write the sharedViaCount field that collection membership maintains).
+    const actions = $(".recipe-actions", view);
+    if (actions) actions.querySelectorAll("#editBtn, #deleteBtn, #addToCollectionBtn").forEach((b) => b.remove());
+    $("#backBtn").onclick = () => showFriendProfile(r.ownerId, r.ownerUsername);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   // ---------- Wire up ----------
   function init() {
     $("#addRecipeBtn").onclick = () => openEditor();
@@ -642,7 +771,7 @@
     menuList.addEventListener("click", (e) => {
       const action = e.target.dataset.action;
       if (!action) return;
-      ({ export: exportAll, import: () => $("#importFile").click(), loadSamples, clearAll, account: openAccountSettings }[action] || (() => {}))();
+      ({ export: exportAll, import: () => $("#importFile").click(), loadSamples, clearAll, account: openAccountSettings, friends: openFriendsModal }[action] || (() => {}))();
     });
     $("#importFile").addEventListener("change", importAll);
 
@@ -651,6 +780,7 @@
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && !$("#editorModal").hidden) closeEditor();
       if (e.key === "Escape" && !$("#accountModal").hidden) closeAccountSettings();
+      if (e.key === "Escape" && !$("#friendsModal").hidden) closeFriendsModal();
     });
 
     // Account / cloud sync modal
@@ -662,6 +792,10 @@
     $("#toggleAuthPassword").addEventListener("change", (e) => {
       $("#auth-password").type = e.target.checked ? "text" : "password";
     });
+
+    $("#closeFriendsModal").onclick = closeFriendsModal;
+    $("#addFriendForm").addEventListener("submit", submitAddFriend);
+    $("#friendsModal").addEventListener("click", (e) => { if (e.target.id === "friendsModal") closeFriendsModal(); });
 
     renderFilters();
     renderGrid();

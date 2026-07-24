@@ -41,6 +41,7 @@
           <button class="btn btn-ghost" id="menuBtn" aria-haspopup="true" aria-expanded="false">⋯</button>
           <div class="menu-list" id="menuList" hidden>
             <button data-action="account">👤  Account / Sync…</button>
+            <button data-action="friends">🧑‍🤝‍🧑  Friends…</button>
             <button data-action="export">⬇️  Backup / Export</button>
             <button data-action="import">⬆️  Import backup</button>
             <button data-action="loadSamples">🌱  Load sample recipes</button>
@@ -205,6 +206,34 @@
             <button type="button" class="btn btn-ghost" id="authSignOut">Sign Out</button>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== Friends modal ===== -->
+  <div class="modal-backdrop" id="friendsModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="friendsModalTitle">
+      <div class="modal-head">
+        <h2 id="friendsModalTitle">Friends</h2>
+        <button class="icon-btn" id="closeFriendsModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="addFriendForm" class="field-row" style="align-items:flex-end;">
+          <div class="field" style="flex:1;margin-bottom:0;">
+            <label for="f-friend-username">Add a friend by username</label>
+            <input id="f-friend-username" name="username" placeholder="pistachio_pat" autocomplete="off" />
+          </div>
+          <button type="submit" class="btn btn-primary">Send Request</button>
+        </form>
+        <p class="auth-error" id="friendAddError" hidden></p>
+
+        <div id="friendRequestsSection" hidden>
+          <h3 style="margin-top:24px;">Requests</h3>
+          <ul class="friend-list" id="friendRequestsList"></ul>
+        </div>
+
+        <h3 style="margin-top:24px;">Your friends</h3>
+        <ul class="friend-list" id="friendsList"></ul>
       </div>
     </div>
   </div>
