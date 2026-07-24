@@ -31,6 +31,10 @@ function ownerCtx(uid) {
   return testEnv.authenticatedContext(uid).firestore();
 }
 
+function ownerCtxWithEmail(uid, email) {
+  return testEnv.authenticatedContext(uid, { email }).firestore();
+}
+
 function anonCtx() {
   return testEnv.unauthenticatedContext().firestore();
 }
@@ -407,8 +411,17 @@ test("a signed-in user can read the legacy household doc", async () => {
   await assertSucceeds(ownerCtx("alice").doc("households/shared").get());
 });
 
-test("a signed-in user can read and write the migration flag", async () => {
-  const alice = ownerCtx("alice");
-  await assertSucceeds(alice.doc("migrations/householdToRecipes").set({ done: true }));
-  await assertSucceeds(alice.doc("migrations/householdToRecipes").get());
+test("the designated migration owner can read and write the migration flag", async () => {
+  const owner = ownerCtxWithEmail("owner-uid", "jonahbyu@gmail.com");
+  await assertSucceeds(owner.doc("migrations/householdToRecipes").set({ done: true }));
+  await assertSucceeds(owner.doc("migrations/householdToRecipes").get());
+});
+
+test("a signed-in user who is not the designated migration owner cannot read or write the migration flag", async () => {
+  await seed(async (db) => {
+    await db.doc("migrations/householdToRecipes").set({ done: true });
+  });
+  const notOwner = ownerCtxWithEmail("alice-uid", "alice@example.com");
+  await assertFails(notOwner.doc("migrations/householdToRecipes").get());
+  await assertFails(notOwner.doc("migrations/householdToRecipes").set({ done: false }));
 });

@@ -114,8 +114,14 @@ service cloud.firestore {
       allow write: if false;
     }
     match /migrations/{doc} {
-      allow read: if isSignedIn();
-      allow write: if isSignedIn();
+      // Only the account that owns the legacy data may read/write the
+      // migration flag — this is a real access-control boundary, not just an
+      // app-level convention, since Firestore rules can check the auth
+      // token's email directly with no extra data model needed. Prevents any
+      // other signed-in user from prematurely marking the migration "done"
+      // (which would silently prevent it from ever running for the real
+      // owner) or writing garbage into this collection.
+      allow read, write: if isSignedIn() && request.auth.token.email == "jonahbyu@gmail.com";
     }
   }
 }
