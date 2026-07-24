@@ -80,6 +80,7 @@
     $("#authForm").reset();
     $("#auth-password").type = "password";
     $("#toggleAuthPassword").checked = false;
+    setAuthMode("signin");
     updateAuthUI(Cloud.getCurrentUser());
     $("#accountModal").hidden = false;
   }
