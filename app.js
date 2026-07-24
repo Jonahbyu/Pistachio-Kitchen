@@ -735,16 +735,24 @@
     list.querySelectorAll("[data-share]").forEach((btn) =>
       btn.addEventListener("click", async () => {
         const c = collectionsCache.find((x) => x.id === btn.dataset.share);
-        if (c.shareEnabled) {
-          await Cloud.disableShareLink(c.id, c.shareId);
-        } else {
-          await Cloud.enableShareLink(c.id);
+        try {
+          if (c.shareEnabled) {
+            await Cloud.disableShareLink(c.id, c.shareId);
+          } else {
+            await Cloud.enableShareLink(c.id);
+          }
+        } catch (err) {
+          console.error(err);
+          toast("Couldn't update sharing — please try again.");
         }
       }));
     list.querySelectorAll("[data-delcol]").forEach((btn) =>
       btn.addEventListener("click", () => {
         if (confirm("Delete this collection? Recipes inside it are not deleted.")) {
-          Cloud.deleteCollectionDoc(btn.dataset.delcol);
+          Cloud.deleteCollectionDoc(btn.dataset.delcol).catch((err) => {
+            console.error(err);
+            toast("Couldn't delete the collection — please try again.");
+          });
         }
       }));
   }
@@ -753,9 +761,14 @@
     e.preventDefault();
     const name = e.target.name.value.trim();
     if (!name) return;
-    await Cloud.saveCollection({ name, recipeIds: [] });
-    e.target.reset();
-    toast("Collection created 📁");
+    try {
+      await Cloud.saveCollection({ name, recipeIds: [] });
+      e.target.reset();
+      toast("Collection created 📁");
+    } catch (err) {
+      console.error(err);
+      toast("Couldn't create the collection — please try again.");
+    }
   }
 
   function openCollectionsModal() { $("#collectionsModal").hidden = false; }
@@ -782,8 +795,13 @@
         const recipeIds = has
           ? c.recipeIds.filter((id) => id !== recipeId)
           : [...(c.recipeIds || []), recipeId];
-        await Cloud.saveCollection({ id: c.id, recipeIds });
-        openAddToCollection(recipeId); // re-render with updated state
+        try {
+          await Cloud.saveCollection({ id: c.id, recipeIds });
+          openAddToCollection(recipeId); // re-render with updated state
+        } catch (err) {
+          console.error(err);
+          toast("Couldn't update the collection — please try again.");
+        }
       }));
 
     $("#addToCollectionModal").hidden = false;
@@ -925,9 +943,13 @@
     // close modal on backdrop / Esc
     $("#editorModal").addEventListener("click", (e) => { if (e.target.id === "editorModal") closeEditor(); });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !$("#editorModal").hidden) closeEditor();
-      if (e.key === "Escape" && !$("#accountModal").hidden) closeAccountSettings();
-      if (e.key === "Escape" && !$("#friendsModal").hidden) closeFriendsModal();
+      if (e.key !== "Escape") return;
+      // Elements may not exist on this page — e.g. the anonymous
+      // shared-collection viewer replaces document.body entirely, leaving
+      // this listener attached to a page with none of these modals.
+      if ($("#editorModal") && !$("#editorModal").hidden) closeEditor();
+      if ($("#accountModal") && !$("#accountModal").hidden) closeAccountSettings();
+      if ($("#friendsModal") && !$("#friendsModal").hidden) closeFriendsModal();
     });
 
     // Account / cloud sync modal
