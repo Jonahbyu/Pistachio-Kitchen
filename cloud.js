@@ -317,6 +317,41 @@
     return { collection, recipes };
   }
 
+  const MIGRATION_OWNER_EMAIL = "jonahbyu@gmail.com";
+  const HOUSEHOLD_DOC = "households/shared";
+  const MIGRATION_FLAG_DOC = "migrations/householdToRecipes";
+
+  async function runMigrationIfNeeded() {
+    if (currentUser.email !== MIGRATION_OWNER_EMAIL) return;
+
+    const flag = await db.doc(MIGRATION_FLAG_DOC).get();
+    if (flag.exists && flag.data().done) return;
+
+    const householdSnap = await db.doc(HOUSEHOLD_DOC).get();
+    const oldRecipes = householdSnap.exists && Array.isArray(householdSnap.data().recipes)
+      ? householdSnap.data().recipes
+      : [];
+
+    if (oldRecipes.length) {
+      const batch = db.batch();
+      oldRecipes.forEach((r) => {
+        const { id, ...fields } = r;
+        const ref = id ? recipesCollection().doc(id) : recipesCollection().doc();
+        batch.set(ref, {
+          ...fields,
+          ownerId: currentUser.uid,
+          ownerUsername: currentUser.username,
+          visibility: "public",
+          collectionIds: [],
+          sharedViaCount: 0,
+        });
+      });
+      await batch.commit();
+    }
+
+    await db.doc(MIGRATION_FLAG_DOC).set({ done: true, migratedAt: Date.now() });
+  }
+
   window.Cloud = {
     init,
     ready,
