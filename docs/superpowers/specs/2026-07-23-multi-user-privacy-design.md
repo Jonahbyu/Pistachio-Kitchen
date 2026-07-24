@@ -55,9 +55,17 @@ All existing recipe fields (`title`, `source`, `description`, `image`,
   name: string,
   recipeIds: string[],
   visibility: "private" | "friends" | "public",
-  shareId: string | null   // set when a share link has been generated
+  shareEnabled: boolean   // true once a share link has been generated
 }
 ```
+
+### `shareLinks/{shareId}`
+```
+{ collectionId: string, ownerId: string }
+```
+The document a share URL (`?shared=<shareId>`) actually resolves. `shareId`
+is a random token, distinct from the collection's own document id (kept
+private/stable). Deleted when the owner disables sharing.
 
 ### `friendRequests/{requestId}`
 ```
@@ -81,14 +89,36 @@ server-side guarantee, not a UI-only filter. Rules approximate:
   - `resource.data.visibility == 'public'`, OR
   - `resource.data.visibility == 'friends'` AND
     `exists(/databases/$(db)/documents/users/$(resource.data.ownerId)/friends/$(request.auth.uid))`, OR
-  - the recipe's id is in some `collections/{c}` doc whose `shareId` matches
-    a `shared` query param the client is resolving (see Collections below)
+  - `resource.data.sharedViaCount > 0`
+
+  The last condition is how share links override recipe-level visibility.
+  Firestore rules cannot run recursion or arbitrary reverse-joins, so
+  membership-in-a-shared-collection can't be computed live from
+  `collectionIds` at read time — instead each recipe carries a denormalized
+  `sharedViaCount` (number of collections it currently belongs to that have
+  an active share link). `cloud.js` keeps this field in sync via a batched
+  update whenever a collection's `recipeIds` or `shareId` changes. This is a
+  non-atomic read-then-write from the client (acceptable at this app's
+  small/family scale; a concurrent edit race would at worst leave a count
+  briefly off by one, self-correcting on the next edit).
 - **`recipes/{id}` write** allowed only if `request.auth.uid == resource.data.ownerId` (or, on create, the new doc's `ownerId` is the caller).
-- **`collections/{id}` read** allowed under the same private/friends/public
-  logic, plus: **anyone (including unauthenticated)** may read a collection
-  doc if their request matches its `shareId` — this is what makes share links
-  work without login.
-- **`collections/{id}` write** allowed only by `ownerId`.
+- **`collections/{id}` read** (as a `get`-by-id, never a `list` query) allowed
+  under the same private/friends/public logic, plus: **anyone (including
+  unauthenticated)** may `get` a collection doc once its `shareEnabled` flag
+  is true. Firestore rules cannot see a client's query filter values and
+  `list` rules are all-or-nothing against the query's potential result set —
+  there is no safe way to let an unauthenticated client run
+  `where("shareId", "==", token)` against `collections` directly. Instead, a
+  share URL embeds a random `shareId` naming a separate
+  `shareLinks/{shareId}` doc (`{ collectionId, ownerId }`, publicly
+  `get`-able, holding no sensitive data) — resolving a link is two safe
+  `get()`s: `shareLinks/{shareId}` → `collections/{collectionId}`.
+- **`collections/{id}` write** allowed only by `ownerId`. Listing (`allow
+  list`) is restricted to signed-in users querying their own collections;
+  no other list pattern is used.
+- **`shareLinks/{shareId}` read**: public (`get` only, `list` denied).
+  **Write**: only creatable/updatable/deletable by the `ownerId` named in the
+  doc.
 - **`usernames/{name}` read**: public (anyone, including unauthenticated) —
   needed for sign-up availability checks and friend search. **Write**: only
   creatable once, only by the matching `users/{uid}` owner, immutable after.
@@ -144,8 +174,8 @@ server-side guarantee, not a UI-only filter. Rules approximate:
   that a user builds explicitly (e.g. an "Add to collection…" action on a
   recipe).
 - Each collection has its own visibility (Private/Friends/Public) and an
-  optional **Share link** action that generates a random `shareId` and
-  produces a URL like `?shared=<shareId>`.
+  optional **Share link** action that creates a `shareLinks/{shareId}` doc
+  pointing at the collection and produces a URL like `?shared=<shareId>`.
 - **Opening a share link requires no login.** The app checks for a `shared`
   query param on load and, if present, fetches that collection doc plus its
   recipes in a dedicated read-only view — bypassing normal auth.
