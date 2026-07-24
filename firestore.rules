@@ -1,0 +1,184 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    function isFriendOf(ownerId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(ownerId)/friends/$(request.auth.uid));
+    }
+
+    // friendRequests documents are keyed deterministically as
+    // "<lowUid>_<highUid>" (uids sorted lexicographically), not an
+    // auto-generated id — this is what lets a security rule reference "the
+    // request between these two exact users" by exact path via exists(),
+    // since Firestore rules cannot run queries inside a condition.
+    function requestDocId(uidA, uidB) {
+      return uidA < uidB ? uidA + '_' + uidB : uidB + '_' + uidA;
+    }
+
+    // True only if there is a pending request between uidA and uidB, AND the
+    // CALLER is that request's toUid (the recipient, not the sender). This
+    // is what actually enforces consent: the sender of a friendRequests doc
+    // can never single-handedly complete the friendship — only the person
+    // who received the request can trigger the acceptance write. Without
+    // the toUid-is-caller check, a user could create their own "pending"
+    // request naming a victim as toUid, then immediately write both sides
+    // of the friends subcollection themselves — identical in effect to the
+    // original unilateral-write bug, just with one extra self-serve step.
+    function callerIsRecipientOfPendingRequest(uidA, uidB) {
+      let reqPath = /databases/$(database)/documents/friendRequests/$(requestDocId(uidA, uidB));
+      return exists(reqPath)
+        && get(reqPath).data.status == 'pending'
+        && get(reqPath).data.toUid == request.auth.uid;
+    }
+
+    // ---------- recipes ----------
+    match /recipes/{recipeId} {
+      // sharedViaCount > 0 means this recipe currently belongs to at least
+      // one collection that has sharing enabled. It's denormalized directly
+      // onto the recipe doc (kept in sync by cloud.js whenever a collection's
+      // recipeIds or shareEnabled flag changes) because Firestore rules
+      // cannot recurse or run arbitrary reverse joins to compute this live.
+      allow read: if isOwner(resource.data.ownerId)
+        || resource.data.visibility == 'public'
+        || (resource.data.visibility == 'friends' && isFriendOf(resource.data.ownerId))
+        || resource.data.get('sharedViaCount', 0) > 0;
+
+      allow create: if isOwner(request.resource.data.ownerId);
+      allow update, delete: if isOwner(resource.data.ownerId);
+    }
+
+    // ---------- collections ----------
+    match /collections/{collectionId} {
+      // Share-link resolution is always a get()-by-id (never a query) —
+      // see the shareLinks block below for why. This get rule allows that
+      // lookup to succeed once shareEnabled is true. Sharing a collection is
+      // the ONLY mechanism for exposing it to anyone other than its owner —
+      // there is no separate friends/public visibility level for collections
+      // themselves (unlike recipes), since the app's UI never exposes a way
+      // to set one.
+      allow get: if isOwner(resource.data.ownerId)
+        || resource.data.get('shareEnabled', false) == true;
+
+      // Only the owner ever needs to list collections (their own management
+      // modal, via watchMyCollections' where("ownerId","==",uid) query). For
+      // `list`, Firestore evaluates this condition against every document
+      // that could potentially match the query ("queries are all or
+      // nothing") — so the rule must itself pin resource.data.ownerId to the
+      // caller, not just check that they're signed in, or a differently
+      // shaped query could list every user's collections.
+      allow list: if isOwner(resource.data.ownerId) && request.query.limit <= 50;
+
+      allow create: if isOwner(request.resource.data.ownerId);
+      allow update, delete: if isOwner(resource.data.ownerId);
+    }
+
+    // ---------- share links ----------
+    // Firestore rules cannot see a client's query filter values, and `list`
+    // rules are all-or-nothing against a query's *potential* result set — so
+    // there is no safe way to let an unauthenticated client run
+    // where("shareId", "==", token) directly against `collections`. Instead,
+    // a share URL embeds a shareId that names a shareLinks/{shareId} doc
+    // (fetched by a plain get(), which CAN be conditioned safely), whose only
+    // job is to point at the real collectionId.
+    match /shareLinks/{shareId} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isOwner(request.resource.data.ownerId);
+      allow delete: if isOwner(resource.data.ownerId);
+    }
+
+    // ---------- usernames ----------
+    match /usernames/{username} {
+      allow read: if true;
+      allow create: if isOwner(request.resource.data.uid);
+      allow update, delete: if false;
+    }
+
+    // ---------- users ----------
+    match /users/{uid} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(uid);
+      allow delete: if false;
+
+      match /friends/{friendUid} {
+        allow read: if isOwner(uid);
+        // Creating a friends-subcollection doc (either side: users/uid/friends/friendUid
+        // or its mirror) is only allowed to the CALLER who is the recipient
+        // (toUid) of a pending friendRequests doc between uid and friendUid.
+        // The accept flow (triggered by the recipient clicking "Accept" in
+        // their own incoming-requests inbox) writes BOTH sides of the
+        // friendship in one batch, so the recipient — not the sender — is
+        // the caller for both writes, even the one that isn't "their own"
+        // subcollection. This is what actually enforces consent: the
+        // sender of a request can never single-handedly complete a
+        // friendship, no matter what they write or how many steps they take.
+        //
+        // FIXED TWICE during review: draft 1 used isOwner(uid) ||
+        // isOwner(friendUid) alone, letting anyone write themselves into
+        // anyone else's friends list unilaterally. Draft 2 added "a pending
+        // request exists between these two users," but didn't check WHO
+        // created it — an attacker could create their own pending request
+        // naming a victim as toUid, then immediately complete the
+        // friendship themselves, identical in effect to draft 1 with one
+        // extra step. This final version requires the caller be the
+        // request's actual toUid, which the caller cannot themselves set
+        // to their own uid when THEY are the sender (see the friendRequests
+        // create rule below: fromUid must be the caller, and fromUid !=
+        // toUid is enforced there too) — so only genuine third-party
+        // acceptance can create a friendship.
+        allow create: if callerIsRecipientOfPendingRequest(uid, friendUid);
+        // Deletes (unfriending) don't require a pending request — either
+        // party may remove either side of an existing friendship at will.
+        allow delete: if isOwner(uid) || isOwner(friendUid);
+        allow update: if false;
+      }
+    }
+
+    // ---------- friend requests ----------
+    // Document id must be requestDocId(fromUid, toUid) — a deterministic,
+    // sorted-uid-pair key, not an auto-generated id — so
+    // callerIsRecipientOfPendingRequest() above can find "the request
+    // between these two exact users" by exact path, since rules cannot run
+    // queries inside a condition. Enforcing the id shape on create also
+    // means only one request can ever exist between any two given users at
+    // a time (a second create attempt would collide with the same doc id
+    // and go through `update`, which is denied below).
+    match /friendRequests/{requestId} {
+      allow read: if isSignedIn() &&
+        (request.auth.uid == resource.data.fromUid || request.auth.uid == resource.data.toUid);
+      allow create: if isOwner(request.resource.data.fromUid)
+        && request.resource.data.fromUid != request.resource.data.toUid
+        && request.resource.data.status == 'pending'
+        && requestId == requestDocId(request.resource.data.fromUid, request.resource.data.toUid);
+      allow delete: if isSignedIn() &&
+        (request.auth.uid == resource.data.fromUid || request.auth.uid == resource.data.toUid);
+      allow update: if false;
+    }
+
+    // ---------- one-time migration (temporary; safe to remove after migration runs) ----------
+    match /households/{doc} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+    match /migrations/{doc} {
+      // Only the account that owns the legacy data may read/write the
+      // migration flag — this is a real access-control boundary, not just an
+      // app-level convention, since Firestore rules can check the auth
+      // token's email directly with no extra data model needed. Prevents any
+      // other signed-in user from prematurely marking the migration "done"
+      // (which would silently prevent it from ever running for the real
+      // owner) or writing garbage into this collection.
+      allow read, write: if isSignedIn() && request.auth.token.email == "jonahbyu@gmail.com";
+    }
+  }
+}

@@ -23,20 +23,13 @@
   }
   function save() {
     localStorage.setItem(STORE_KEY, JSON.stringify(recipes));
-    cloudPush();
   }
   function uid() {
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   }
 
-  // ---------- Cloud sync (Firebase) ----------
-  // Recipes are mirrored to a single shared Firestore document, so both signed-in
-  // devices converge on the same list instead of staying stuck in localStorage.
-  const HOUSEHOLD_DOC = "households/shared";
-  let cloudDb = null;
-  let cloudUser = null;
-  let cloudUnsub = null;
-  let applyingRemoteUpdate = false;
+  // ---------- Cloud sync (via cloud.js) ----------
+  let unsubMyRecipes = null;
 
   function setSyncStatus(state, label) {
     const el = $("#syncStatus");
@@ -48,59 +41,48 @@
     el.textContent = `${icons[state] || ""} ${label}`;
   }
 
-  function cloudReady() {
-    return !!(window.firebase && window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey);
-  }
-
   function cloudInit() {
-    if (!cloudReady()) return; // no firebase-config.js provided — app just runs local-only
-    firebase.initializeApp(window.FIREBASE_CONFIG);
-    cloudDb = firebase.firestore();
-
-    firebase.auth().onAuthStateChanged((user) => {
-      cloudUser = user;
-      updateAuthUI();
-      if (cloudUnsub) { cloudUnsub(); cloudUnsub = null; }
-      if (user) {
-        setSyncStatus("syncing", "Syncing…");
-        cloudUnsub = cloudDb.doc(HOUSEHOLD_DOC).onSnapshot(
-          (snap) => {
-            const data = snap.exists ? snap.data().recipes : [];
-            applyingRemoteUpdate = true;
-            recipes = Array.isArray(data) ? data : [];
-            localStorage.setItem(STORE_KEY, JSON.stringify(recipes));
-            renderFilters();
-            renderGrid();
-            applyingRemoteUpdate = false;
-            setSyncStatus("synced", "Synced");
-          },
-          (err) => {
-            console.error(err);
-            setSyncStatus("error", "Sync error");
-          }
-        );
-      } else {
-        setSyncStatus("signed-out", "Signed out");
+    if (!window.Cloud || !Cloud.ready()) return;
+    Cloud.init();
+    Cloud.onAuthChange((user) => {
+      updateAuthUI(user);
+      if (unsubMyRecipes) { unsubMyRecipes(); unsubMyRecipes = null; }
+      if (!user) {
+        // Also tear down the friends/requests/collections listeners on
+        // sign-out — otherwise they keep streaming Firestore updates for
+        // the just-signed-out user indefinitely, since initFriendsUI()/
+        // initCollectionsUI() only clean up their OWN previous subscription
+        // on the next sign-in, not on sign-out itself.
+        if (unsubFriends) { unsubFriends(); unsubFriends = null; }
+        if (unsubRequests) { unsubRequests(); unsubRequests = null; }
+        if (unsubCollections) { unsubCollections(); unsubCollections = null; }
+        setSyncStatus("signed-out", "Signed out"); recipes = []; renderFilters(); renderGrid(); return;
       }
+      if (!user.username) return; // profile still loading
+
+      setSyncStatus("syncing", "Syncing…");
+      unsubMyRecipes = Cloud.watchMyRecipes(
+        (myRecipes) => {
+          recipes = myRecipes;
+          renderFilters();
+          renderGrid();
+          setSyncStatus("synced", "Synced");
+        },
+        (err) => { console.error(err); setSyncStatus("error", "Sync error"); }
+      );
+      initFriendsUI();
+      initCollectionsUI();
     });
   }
 
-  function cloudPush() {
-    if (!cloudDb || !cloudUser || applyingRemoteUpdate) return;
-    setSyncStatus("syncing", "Syncing…");
-    cloudDb.doc(HOUSEHOLD_DOC).set({ recipes, updatedAt: Date.now() })
-      .then(() => setSyncStatus("synced", "Synced"))
-      .catch((err) => {
-        console.error(err);
-        setSyncStatus("error", "Sync failed");
-      });
-  }
-
-  function updateAuthUI() {
-    const signedIn = !!cloudUser;
+  function updateAuthUI(user) {
+    const signedIn = !!user;
     $("#authSignedOut").hidden = signedIn;
     $("#authSignedIn").hidden = !signedIn;
-    if (signedIn) $("#authEmail").textContent = cloudUser.email;
+    if (signedIn) {
+      $("#authEmail").textContent = user.email;
+      $("#authUsername").textContent = user.username || "(loading…)";
+    }
   }
 
   function openAccountSettings() {
@@ -108,32 +90,55 @@
     $("#authForm").reset();
     $("#auth-password").type = "password";
     $("#toggleAuthPassword").checked = false;
-    updateAuthUI();
+    setAuthMode("signin");
+    updateAuthUI(Cloud.getCurrentUser());
     $("#accountModal").hidden = false;
   }
   function closeAccountSettings() {
     $("#accountModal").hidden = true;
   }
-  function submitAuthForm(e) {
+
+  function setAuthMode(mode) {
+    $("#authForm").dataset.mode = mode;
+    $$(".auth-tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === mode));
+    $("#usernameField").hidden = mode !== "signup";
+    $("#authSubmit").textContent = mode === "signup" ? "Create Account" : "Sign In";
+  }
+
+  async function submitAuthForm(e) {
     e.preventDefault();
-    if (!cloudReady()) {
-      showAuthError("Cloud sync isn't configured yet.");
-      return;
-    }
+    if (!window.Cloud || !Cloud.ready()) { showAuthError("Cloud sync isn't configured yet."); return; }
     const form = e.target;
     const email = form.email.value.trim();
     const password = form.password.value;
-    firebase.auth().signInWithEmailAndPassword(email, password)
-      .then(() => { closeAccountSettings(); toast("Signed in ✅"); })
-      .catch((err) => showAuthError(err.message));
+    const mode = form.dataset.mode;
+    try {
+      if (mode === "signup") {
+        const username = form.username.value.trim();
+        if (!/^[a-z0-9_]{3,20}$/i.test(username)) {
+          showAuthError("Username must be 3-20 letters, numbers, or underscores.");
+          return;
+        }
+        await Cloud.signUp({ email, password, username });
+        toast("Account created 🌱");
+      } else {
+        await Cloud.signIn({ email, password });
+        toast("Signed in ✅");
+      }
+      closeAccountSettings();
+    } catch (err) {
+      showAuthError(err.message);
+    }
   }
+
   function showAuthError(msg) {
     const el = $("#authError");
     el.textContent = msg;
     el.hidden = false;
   }
+
   function signOutCloud() {
-    firebase.auth().signOut().then(() => toast("Signed out"));
+    Cloud.signOut().then(() => toast("Signed out"));
   }
 
   // ---------- Helpers ----------
@@ -226,6 +231,7 @@
           <h3 class="card-title">${esc(r.title)}</h3>
           ${r.description ? `<p class="card-desc">${esc(r.description)}</p>` : ""}
           ${(r.tags || []).length ? `<div class="card-tags">${r.tags.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
+          <span class="visibility-badge visibility-${esc(r.visibility || "private")}">${{ private: "🔒 Private", friends: "👥 Friends", public: "🌍 Public" }[r.visibility] || "🔒 Private"}</span>
           <div class="card-meta">
             ${r.prepTime ? `<span>⏱️ ${esc(r.prepTime)}</span>` : ""}
             ${r.servings ? `<span>🍽️ ${esc(r.servings)}</span>` : ""}
@@ -279,6 +285,8 @@
     if (deleteBtn) deleteBtn.onclick = () => deleteRecipe(r.id);
     const shareBtn = $("#shareBtn");
     if (shareBtn) shareBtn.onclick = () => shareRecipe(r);
+    const addToCollectionBtn = $("#addToCollectionBtn");
+    if (addToCollectionBtn) addToCollectionBtn.onclick = () => openAddToCollection(r.id);
   }
 
   function recipeCardHtml(r) {
@@ -299,6 +307,7 @@
           <div class="recipe-actions">
             <button class="btn btn-primary" id="printBtn">🖨️ Print</button>
             <button class="btn btn-ghost" id="shareBtn">🔗 Share</button>
+            <button class="btn btn-ghost" id="addToCollectionBtn">📁 Add to Collection</button>
             <button class="btn btn-ghost" id="editBtn">✏️ Edit</button>
             <button class="btn btn-ghost" id="deleteBtn">🗑️ Delete</button>
           </div>
@@ -403,6 +412,7 @@
       $("#editorTitle").textContent = "Edit Recipe";
       form.title.value = r.title || "";
       form.source.value = r.source || "";
+      form.visibility.value = r.visibility || "private";
       form.description.value = r.description || "";
       form.prepTime.value = r.prepTime || "";
       form.cookTime.value = r.cookTime || "";
@@ -418,6 +428,7 @@
       }
     } else {
       $("#editorTitle").textContent = "Add a Recipe";
+      form.visibility.value = "private";
     }
     $("#editorModal").hidden = false;
     setTimeout(() => form.title.focus(), 50);
@@ -455,7 +466,7 @@
     reader.readAsDataURL(file);
   }
 
-  function submitForm(e) {
+  async function submitForm(e) {
     e.preventDefault();
     const form = e.target;
     const data = {
@@ -465,6 +476,7 @@
       prepTime: form.prepTime.value.trim(),
       cookTime: form.cookTime.value.trim(),
       servings: form.servings.value.trim(),
+      visibility: form.visibility.value,
       tags: form.tags.value.split(",").map(t => t.trim()).filter(Boolean),
       ingredients: lines(form.ingredients.value),
       steps: lines(form.steps.value),
@@ -478,30 +490,33 @@
         const idx = recipes.findIndex(x => x.id === editingId);
         recipes[idx] = { ...recipes[idx], ...data };
         save();
+        if (window.Cloud && Cloud.getCurrentUser()) await Cloud.saveRecipe({ id: editingId, ...data });
         closeEditor();
         renderFilters();
         showRecipe(editingId);
         toast("Recipe updated ✅");
       } else {
         const id = uid();
-        recipes.unshift({ id, ...data, created: Date.now() });
+        const created = Date.now();
+        recipes.unshift({ id, ...data, created });
         save();
+        if (window.Cloud && Cloud.getCurrentUser()) await Cloud.saveRecipe({ id, ...data, created });
         closeEditor();
         goHome();
         toast("Recipe saved 🌿");
       }
     } catch (err) {
-      // localStorage quota — usually from too many large photos
-      toast("Couldn't save — storage is full. Try a smaller photo.");
+      toast("Couldn't save — storage is full, or a cloud error occurred.");
       console.error(err);
     }
   }
 
-  function deleteRecipe(id) {
+  async function deleteRecipe(id) {
     const r = recipes.find(x => x.id === id);
     if (!confirm(`Delete “${r.title}”? This can't be undone.`)) return;
     recipes = recipes.filter(x => x.id !== id);
     save();
+    if (window.Cloud && Cloud.getCurrentUser()) await Cloud.deleteRecipeDoc(id);
     goHome();
     toast("Recipe deleted");
   }
@@ -610,6 +625,297 @@
     toast(added ? `Added ${added} sample recipe${added === 1 ? "" : "s"} 🌱` : "Samples already loaded");
   }
 
+  // ---------- Friends ----------
+  let unsubFriends = null;
+  let unsubRequests = null;
+  let friendsCache = [];
+
+  function initFriendsUI() {
+    if (unsubFriends) unsubFriends();
+    if (unsubRequests) unsubRequests();
+    unsubFriends = Cloud.watchFriends(
+      (friends) => { friendsCache = friends; renderFriendsList(); },
+      (err) => console.error(err)
+    );
+    unsubRequests = Cloud.watchIncomingRequests(
+      (requests) => renderFriendRequests(requests),
+      (err) => console.error(err)
+    );
+  }
+
+  function renderFriendsList() {
+    const list = $("#friendsList");
+    if (!list) return;
+    list.innerHTML = friendsCache.length
+      ? friendsCache.map((f) => `
+          <li>
+            <span class="friend-name" data-uid="${esc(f.uid)}">${esc(f.username)}</span>
+          </li>`).join("")
+      : `<li style="color:var(--ink-soft);">No friends yet — add one above.</li>`;
+    $$(".friend-name", list).forEach((el) =>
+      el.addEventListener("click", () => showFriendProfile(el.dataset.uid, el.textContent)));
+  }
+
+  function renderFriendRequests(requests) {
+    const section = $("#friendRequestsSection");
+    const list = $("#friendRequestsList");
+    if (!requests.length) { section.hidden = true; return; }
+    section.hidden = false;
+    list.innerHTML = requests.map((r) => `
+      <li>
+        <span>${esc(r.fromUsername || r.fromUid)}</span>
+        <span class="friend-actions">
+          <button class="btn btn-primary" data-accept="${esc(r.id)}">Accept</button>
+          <button class="btn btn-ghost" data-decline="${esc(r.id)}">Decline</button>
+        </span>
+      </li>`).join("");
+    list.querySelectorAll("[data-accept]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const req = requests.find((r) => r.id === btn.dataset.accept);
+        Cloud.acceptFriendRequest(req).then(() => toast("Friend added 🌿"));
+      }));
+    list.querySelectorAll("[data-decline]").forEach((btn) =>
+      btn.addEventListener("click", () => Cloud.declineFriendRequest(btn.dataset.decline)));
+  }
+
+  async function submitAddFriend(e) {
+    e.preventDefault();
+    const username = e.target.username.value.trim();
+    $("#friendAddError").hidden = true;
+    if (!username) return;
+    try {
+      const found = await Cloud.lookupUsername(username);
+      if (!found) { $("#friendAddError").textContent = "No user with that username."; $("#friendAddError").hidden = false; return; }
+      if (found.uid === Cloud.getCurrentUser().uid) { $("#friendAddError").textContent = "That's you!"; $("#friendAddError").hidden = false; return; }
+      await Cloud.sendFriendRequest(found.uid);
+      e.target.reset();
+      toast("Friend request sent 📨");
+    } catch (err) {
+      // A pending request between these two users already exists (either
+      // direction) — Firestore rejects the second write as permission-denied
+      // since the deterministic request doc already exists and updates to
+      // it are disallowed. Show a friendly message instead of the raw
+      // Firestore error text.
+      $("#friendAddError").textContent = err.code === "permission-denied"
+        ? "You already have a pending request with this person."
+        : err.message;
+      $("#friendAddError").hidden = false;
+    }
+  }
+
+  function openFriendsModal() { $("#friendsModal").hidden = false; }
+  function closeFriendsModal() { $("#friendsModal").hidden = true; }
+
+  // ---------- Collections ----------
+  let unsubCollections = null;
+  let collectionsCache = [];
+
+  function initCollectionsUI() {
+    if (unsubCollections) unsubCollections();
+    unsubCollections = Cloud.watchMyCollections(
+      (cols) => { collectionsCache = cols; renderCollectionsList(); },
+      (err) => console.error(err)
+    );
+  }
+
+  function renderCollectionsList() {
+    const list = $("#collectionsList");
+    if (!list) return;
+    list.innerHTML = collectionsCache.length
+      ? collectionsCache.map((c) => {
+          const shareUrl = c.shareEnabled && c.shareId
+            ? `${location.origin}${location.pathname}?shared=${encodeURIComponent(c.shareId)}` : "";
+          return `
+        <li>
+          <div class="collection-row">
+            <div>
+              <strong>${esc(c.name)}</strong>
+              <span class="collection-visibility">${(c.recipeIds || []).length} recipe${(c.recipeIds || []).length === 1 ? "" : "s"}</span>
+            </div>
+            <div class="friend-actions">
+              <button class="btn btn-ghost" data-share="${esc(c.id)}">${c.shareEnabled ? "Unshare" : "Share link"}</button>
+              <button class="btn btn-ghost" data-delcol="${esc(c.id)}">Delete</button>
+            </div>
+          </div>
+          ${shareUrl ? `<div class="share-link-box"><input readonly value="${esc(shareUrl)}" onclick="this.select()" /></div>` : ""}
+        </li>`;
+        }).join("")
+      : `<li style="color:var(--ink-soft);">No collections yet — create one above.</li>`;
+
+    list.querySelectorAll("[data-share]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const c = collectionsCache.find((x) => x.id === btn.dataset.share);
+        try {
+          if (c.shareEnabled) {
+            await Cloud.disableShareLink(c.id, c.shareId);
+          } else {
+            await Cloud.enableShareLink(c.id);
+          }
+        } catch (err) {
+          console.error(err);
+          toast("Couldn't update sharing — please try again.");
+        }
+      }));
+    list.querySelectorAll("[data-delcol]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        if (confirm("Delete this collection? Recipes inside it are not deleted.")) {
+          Cloud.deleteCollectionDoc(btn.dataset.delcol).catch((err) => {
+            console.error(err);
+            toast("Couldn't delete the collection — please try again.");
+          });
+        }
+      }));
+  }
+
+  async function submitNewCollection(e) {
+    e.preventDefault();
+    const name = e.target.name.value.trim();
+    if (!name) return;
+    try {
+      await Cloud.saveCollection({ name, recipeIds: [] });
+      e.target.reset();
+      toast("Collection created 📁");
+    } catch (err) {
+      console.error(err);
+      toast("Couldn't create the collection — please try again.");
+    }
+  }
+
+  function openCollectionsModal() { $("#collectionsModal").hidden = false; }
+  function closeCollectionsModal() { $("#collectionsModal").hidden = true; }
+
+  function openAddToCollection(recipeId) {
+    const list = $("#addToCollectionList");
+    list.innerHTML = collectionsCache.length
+      ? collectionsCache.map((c) => {
+          const inCollection = (c.recipeIds || []).includes(recipeId);
+          return `<li>
+            <span>${esc(c.name)}</span>
+            <button class="btn ${inCollection ? "btn-primary" : "btn-ghost"}" data-toggle="${esc(c.id)}">
+              ${inCollection ? "✓ Added" : "Add"}
+            </button>
+          </li>`;
+        }).join("")
+      : `<li style="color:var(--ink-soft);">No collections yet. Create one from the menu first.</li>`;
+
+    list.querySelectorAll("[data-toggle]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const c = collectionsCache.find((x) => x.id === btn.dataset.toggle);
+        const has = (c.recipeIds || []).includes(recipeId);
+        const recipeIds = has
+          ? c.recipeIds.filter((id) => id !== recipeId)
+          : [...(c.recipeIds || []), recipeId];
+        try {
+          await Cloud.saveCollection({ id: c.id, recipeIds });
+          openAddToCollection(recipeId); // re-render with updated state
+        } catch (err) {
+          console.error(err);
+          toast("Couldn't update the collection — please try again.");
+        }
+      }));
+
+    $("#addToCollectionModal").hidden = false;
+  }
+  function closeAddToCollection() { $("#addToCollectionModal").hidden = true; }
+
+  // ---------- Shared collection viewer (no login required) ----------
+  async function checkForSharedCollectionLink() {
+    const params = new URLSearchParams(location.search);
+    const shareId = params.get("shared");
+    if (!shareId || !window.Cloud) return false;
+    if (!Cloud.ready()) return false;
+    Cloud.init();
+    const result = await Cloud.fetchSharedCollection(shareId);
+    if (!result) { toast("That share link is no longer valid."); return false; }
+    renderSharedCollectionView(result);
+    return true;
+  }
+
+  function renderSharedCollectionView({ collection, recipes: sharedRecipes }) {
+    document.body.innerHTML = `
+      <main class="wrap" style="padding:40px 20px;">
+        <div class="grid-head">
+          <h1>${esc(collection.name)}</h1>
+          <p class="grid-count">${sharedRecipes.length} recipe${sharedRecipes.length === 1 ? "" : "s"} shared with you</p>
+        </div>
+        <div class="recipe-grid" id="sharedGrid"></div>
+      </main>`;
+    const grid = $("#sharedGrid");
+    grid.innerHTML = sharedRecipes.map((r) => `
+      <article class="card" data-id="${r.id}">
+        <div class="card-photo">${r.image ? `<img src="${r.image}" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}</div>
+        <div class="card-body">
+          <h3 class="card-title">${esc(r.title)}</h3>
+          ${r.description ? `<p class="card-desc">${esc(r.description)}</p>` : ""}
+        </div>
+      </article>`).join("");
+    $$(".card", grid).forEach((c) => c.addEventListener("click", () => {
+      const r = sharedRecipes.find((x) => x.id === c.dataset.id);
+      grid.parentElement.innerHTML = "";
+      const wrap = document.createElement("div");
+      wrap.className = "wrap";
+      wrap.innerHTML = recipeCardHtml(r);
+      grid.parentElement.appendChild(wrap);
+      const actions = wrap.querySelector(".recipe-actions");
+      if (actions) actions.remove();
+    }));
+  }
+
+  // ---------- Friend profile page ----------
+  async function showFriendProfile(uid, username) {
+    closeFriendsModal();
+    const friendRecipes = await Cloud.fetchFriendRecipes(uid);
+    const view = $("#recipeView");
+    view.innerHTML = `
+      <button class="back-link" id="backBtn">← Back to all recipes</button>
+      <div class="grid-head">
+        <h1>${esc(username)}'s Recipes</h1>
+        <p class="grid-count">${friendRecipes.length} recipe${friendRecipes.length === 1 ? "" : "s"}</p>
+      </div>
+      <div class="recipe-grid" id="friendGrid"></div>
+    `;
+    $("#gridView").hidden = true;
+    $("#filterbar").style.display = "none";
+    view.hidden = false;
+    $("#backBtn").onclick = goHome;
+
+    const grid = $("#friendGrid");
+    grid.innerHTML = friendRecipes.map((r) => `
+      <article class="card" data-id="${r.id}">
+        <div class="card-photo">
+          ${r.image ? `<img src="${r.image}" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}
+        </div>
+        <div class="card-body">
+          <h3 class="card-title">${esc(r.title)}</h3>
+          ${r.description ? `<p class="card-desc">${esc(r.description)}</p>` : ""}
+        </div>
+      </article>`).join("") || `<p style="color:var(--ink-soft);">Nothing shared with you yet.</p>`;
+
+    $$(".card", grid).forEach((c) => c.addEventListener("click", () => {
+      const r = friendRecipes.find((x) => x.id === c.dataset.id);
+      showReadOnlyRecipe(r);
+    }));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function showReadOnlyRecipe(r) {
+    viewingId = null;
+    const view = $("#recipeView");
+    view.innerHTML = `
+      <button class="back-link" id="backBtn">← Back</button>
+      <div id="recipeBody"></div>
+    `;
+    $("#recipeBody").innerHTML = recipeCardHtml(r);
+    // Read-only: strip every owner-only action, including Add to Collection —
+    // a viewer must never be able to add someone else's recipe into their own
+    // collection (the recipe write rule only lets the recipe's actual owner
+    // write the sharedViaCount field that collection membership maintains).
+    const actions = $(".recipe-actions", view);
+    if (actions) actions.querySelectorAll("#editBtn, #deleteBtn, #addToCollectionBtn").forEach((b) => b.remove());
+    $("#backBtn").onclick = () => showFriendProfile(r.ownerId, r.ownerUsername);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   // ---------- Wire up ----------
   function init() {
     $("#addRecipeBtn").onclick = () => openEditor();
@@ -640,29 +946,48 @@
     menuList.addEventListener("click", (e) => {
       const action = e.target.dataset.action;
       if (!action) return;
-      ({ export: exportAll, import: () => $("#importFile").click(), loadSamples, clearAll, account: openAccountSettings }[action] || (() => {}))();
+      ({ export: exportAll, import: () => $("#importFile").click(), loadSamples, clearAll, account: openAccountSettings, friends: openFriendsModal, collections: openCollectionsModal }[action] || (() => {}))();
     });
     $("#importFile").addEventListener("change", importAll);
 
     // close modal on backdrop / Esc
     $("#editorModal").addEventListener("click", (e) => { if (e.target.id === "editorModal") closeEditor(); });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !$("#editorModal").hidden) closeEditor();
-      if (e.key === "Escape" && !$("#accountModal").hidden) closeAccountSettings();
+      if (e.key !== "Escape") return;
+      // Elements may not exist on this page — e.g. the anonymous
+      // shared-collection viewer replaces document.body entirely, leaving
+      // this listener attached to a page with none of these modals.
+      if ($("#editorModal") && !$("#editorModal").hidden) closeEditor();
+      if ($("#accountModal") && !$("#accountModal").hidden) closeAccountSettings();
+      if ($("#friendsModal") && !$("#friendsModal").hidden) closeFriendsModal();
     });
 
     // Account / cloud sync modal
     $("#closeAccountModal").onclick = closeAccountSettings;
     $("#authForm").addEventListener("submit", submitAuthForm);
     $("#authSignOut").onclick = signOutCloud;
+    $$(".auth-tab").forEach((tab) => tab.onclick = () => setAuthMode(tab.dataset.tab));
     $("#accountModal").addEventListener("click", (e) => { if (e.target.id === "accountModal") closeAccountSettings(); });
     $("#toggleAuthPassword").addEventListener("change", (e) => {
       $("#auth-password").type = e.target.checked ? "text" : "password";
     });
 
-    renderFilters();
-    renderGrid();
-    cloudInit();
+    $("#closeFriendsModal").onclick = closeFriendsModal;
+    $("#addFriendForm").addEventListener("submit", submitAddFriend);
+    $("#friendsModal").addEventListener("click", (e) => { if (e.target.id === "friendsModal") closeFriendsModal(); });
+
+    $("#closeCollectionsModal").onclick = closeCollectionsModal;
+    $("#newCollectionForm").addEventListener("submit", submitNewCollection);
+    $("#collectionsModal").addEventListener("click", (e) => { if (e.target.id === "collectionsModal") closeCollectionsModal(); });
+    $("#closeAddToCollectionModal").onclick = closeAddToCollection;
+    $("#addToCollectionModal").addEventListener("click", (e) => { if (e.target.id === "addToCollectionModal") closeAddToCollection(); });
+
+    checkForSharedCollectionLink().then((handled) => {
+      if (handled) return;
+      renderFilters();
+      renderGrid();
+      cloudInit();
+    });
   }
 
   document.addEventListener("DOMContentLoaded", init);

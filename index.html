@@ -41,6 +41,8 @@
           <button class="btn btn-ghost" id="menuBtn" aria-haspopup="true" aria-expanded="false">⋯</button>
           <div class="menu-list" id="menuList" hidden>
             <button data-action="account">👤  Account / Sync…</button>
+            <button data-action="friends">🧑‍🤝‍🧑  Friends…</button>
+            <button data-action="collections">📁  Collections…</button>
             <button data-action="export">⬇️  Backup / Export</button>
             <button data-action="import">⬆️  Import backup</button>
             <button data-action="loadSamples">🌱  Load sample recipes</button>
@@ -124,6 +126,15 @@
         </div>
 
         <div class="field">
+          <label for="f-visibility">Who can see this recipe?</label>
+          <select id="f-visibility" name="visibility">
+            <option value="private">🔒 Private — only me</option>
+            <option value="friends">👥 Friends — me + my friends</option>
+            <option value="public">🌍 Public — anyone</option>
+          </select>
+        </div>
+
+        <div class="field">
           <label for="f-tags">Tags <span class="opt">(comma separated — e.g. Dessert, Vegetarian)</span></label>
           <input id="f-tags" name="tags" placeholder="Dessert, Baking, Family Favorite" />
         </div>
@@ -160,14 +171,20 @@
       </div>
       <div class="modal-body">
         <div id="authSignedOut">
-          <p style="margin-top:0;color:var(--ink-soft);font-size:14px;">
-            Sign in so recipes stay synced between devices.
-          </p>
+          <div class="auth-tabs">
+            <button type="button" class="auth-tab active" data-tab="signin">Sign In</button>
+            <button type="button" class="auth-tab" data-tab="signup">Create Account</button>
+          </div>
           <p class="auth-error" id="authError" hidden></p>
-          <form id="authForm">
+
+          <form id="authForm" data-mode="signin">
             <div class="field">
               <label for="auth-email">Email</label>
               <input id="auth-email" name="email" type="email" required autocomplete="username" />
+            </div>
+            <div class="field" id="usernameField" hidden>
+              <label for="auth-username">Username</label>
+              <input id="auth-username" name="username" autocomplete="off" placeholder="pistachio_pat" />
             </div>
             <div class="field">
               <label for="auth-password">Password</label>
@@ -178,18 +195,79 @@
               </label>
             </div>
             <div class="modal-foot">
-              <button type="submit" class="btn btn-primary" id="authSignIn">Sign In</button>
+              <button type="submit" class="btn btn-primary" id="authSubmit">Sign In</button>
             </div>
           </form>
         </div>
 
         <div id="authSignedIn" hidden>
-          <p style="margin-top:0;">Signed in as <strong id="authEmail"></strong></p>
+          <p style="margin-top:0;">Signed in as <strong id="authUsername"></strong> (<span id="authEmail"></span>)</p>
           <p style="color:var(--ink-soft);font-size:14px;">Recipes are syncing across every device you sign into.</p>
           <div class="modal-foot">
             <button type="button" class="btn btn-ghost" id="authSignOut">Sign Out</button>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== Friends modal ===== -->
+  <div class="modal-backdrop" id="friendsModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="friendsModalTitle">
+      <div class="modal-head">
+        <h2 id="friendsModalTitle">Friends</h2>
+        <button class="icon-btn" id="closeFriendsModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="addFriendForm" class="field-row" style="align-items:flex-end;">
+          <div class="field" style="flex:1;margin-bottom:0;">
+            <label for="f-friend-username">Add a friend by username</label>
+            <input id="f-friend-username" name="username" placeholder="pistachio_pat" autocomplete="off" />
+          </div>
+          <button type="submit" class="btn btn-primary">Send Request</button>
+        </form>
+        <p class="auth-error" id="friendAddError" hidden></p>
+
+        <div id="friendRequestsSection" hidden>
+          <h3 style="margin-top:24px;">Requests</h3>
+          <ul class="friend-list" id="friendRequestsList"></ul>
+        </div>
+
+        <h3 style="margin-top:24px;">Your friends</h3>
+        <ul class="friend-list" id="friendsList"></ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== Collections modal ===== -->
+  <div class="modal-backdrop" id="collectionsModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="collectionsModalTitle">
+      <div class="modal-head">
+        <h2 id="collectionsModalTitle">Collections</h2>
+        <button class="icon-btn" id="closeCollectionsModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="newCollectionForm" class="field-row" style="align-items:flex-end;">
+          <div class="field" style="flex:1;margin-bottom:0;">
+            <label for="f-collection-name">New collection name</label>
+            <input id="f-collection-name" name="name" placeholder="Holiday Baking" autocomplete="off" />
+          </div>
+          <button type="submit" class="btn btn-primary">Create</button>
+        </form>
+        <ul class="friend-list" id="collectionsList" style="margin-top:20px;"></ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== Add-to-collection modal (opened from a recipe) ===== -->
+  <div class="modal-backdrop" id="addToCollectionModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addToCollectionTitle">
+      <div class="modal-head">
+        <h2 id="addToCollectionTitle">Add to collection</h2>
+        <button class="icon-btn" id="closeAddToCollectionModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <ul class="friend-list" id="addToCollectionList"></ul>
       </div>
     </div>
   </div>
@@ -207,6 +285,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="firebase-config.js"></script>
+  <script src="cloud.js"></script>
 
   <script src="app.js"></script>
   <script>

@@ -305,3 +305,27 @@ main { padding: 32px 20px 64px; }
   .steps-list li::before { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .card, .tag, .steps-list li::before { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* ===== Auth tabs ===== */
+.auth-tabs { display: flex; gap: 4px; margin-bottom: 18px; border: 1px solid var(--line); border-radius: 999px; padding: 3px; }
+.auth-tab { flex: 1; font-family: var(--sans); font-weight: 700; font-size: 13.5px; padding: 8px 0; border: none; border-radius: 999px; background: none; color: var(--ink-soft); cursor: pointer; transition: .15s; }
+.auth-tab.active { background: var(--pistachio-deep); color: #fff; }
+
+/* ===== Visibility badge ===== */
+.visibility-badge { align-self: flex-start; font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; }
+.visibility-private { background: #f1eee6; color: #7a6f52; }
+.visibility-friends { background: var(--pistachio-mist); color: var(--pistachio-dark); }
+.visibility-public { background: #e6f0fb; color: #2d6ca6; }
+
+/* ===== Friends list ===== */
+.friend-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.friend-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--cream); }
+.friend-list .friend-name { font-weight: 700; cursor: pointer; }
+.friend-list .friend-name:hover { color: var(--pistachio-dark); }
+.friend-actions { display: flex; gap: 8px; }
+
+/* ===== Collections ===== */
+.collection-row { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 10px; }
+.collection-visibility { font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; }
+.share-link-box { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.share-link-box input { flex: 1; font-size: 12.5px; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--cream); }
