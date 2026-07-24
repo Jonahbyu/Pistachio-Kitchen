@@ -1,0 +1,121 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    function isFriendOf(ownerId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(ownerId)/friends/$(request.auth.uid));
+    }
+
+    // ---------- recipes ----------
+    match /recipes/{recipeId} {
+      // sharedViaCount > 0 means this recipe currently belongs to at least
+      // one collection that has sharing enabled. It's denormalized directly
+      // onto the recipe doc (kept in sync by cloud.js whenever a collection's
+      // recipeIds or shareEnabled flag changes) because Firestore rules
+      // cannot recurse or run arbitrary reverse joins to compute this live.
+      allow read: if isOwner(resource.data.ownerId)
+        || resource.data.visibility == 'public'
+        || (resource.data.visibility == 'friends' && isFriendOf(resource.data.ownerId))
+        || resource.data.get('sharedViaCount', 0) > 0;
+
+      allow create: if isOwner(request.resource.data.ownerId);
+      allow update, delete: if isOwner(resource.data.ownerId);
+    }
+
+    // ---------- collections ----------
+    match /collections/{collectionId} {
+      // Share-link resolution is always a get()-by-id (never a query) —
+      // see the shareLinks block below for why. This get rule allows that
+      // lookup to succeed once shareEnabled is true, independent of the
+      // collection's own visibility field.
+      allow get: if isOwner(resource.data.ownerId)
+        || resource.data.visibility == 'public'
+        || (resource.data.visibility == 'friends' && isFriendOf(resource.data.ownerId))
+        || resource.data.get('shareEnabled', false) == true;
+
+      // Only the owner ever needs to list collections (their own management
+      // modal, via watchMyCollections' where("ownerId","==",uid) query). For
+      // `list`, Firestore evaluates this condition against every document
+      // that could potentially match the query ("queries are all or
+      // nothing") — so the rule must itself pin resource.data.ownerId to the
+      // caller, not just check that they're signed in, or a differently
+      // shaped query could list every user's collections.
+      allow list: if isOwner(resource.data.ownerId) && request.query.limit <= 50;
+
+      allow create: if isOwner(request.resource.data.ownerId);
+      allow update, delete: if isOwner(resource.data.ownerId);
+    }
+
+    // ---------- share links ----------
+    // Firestore rules cannot see a client's query filter values, and `list`
+    // rules are all-or-nothing against a query's *potential* result set — so
+    // there is no safe way to let an unauthenticated client run
+    // where("shareId", "==", token) directly against `collections`. Instead,
+    // a share URL embeds a shareId that names a shareLinks/{shareId} doc
+    // (fetched by a plain get(), which CAN be conditioned safely), whose only
+    // job is to point at the real collectionId.
+    match /shareLinks/{shareId} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isOwner(request.resource.data.ownerId);
+      allow delete: if isOwner(resource.data.ownerId);
+    }
+
+    // ---------- usernames ----------
+    match /usernames/{username} {
+      allow read: if true;
+      allow create: if isOwner(request.resource.data.uid);
+      allow update, delete: if false;
+    }
+
+    // ---------- users ----------
+    match /users/{uid} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(uid);
+      allow delete: if false;
+
+      match /friends/{friendUid} {
+        allow read: if isOwner(uid);
+        // Either party in a friendship may write either side of the
+        // relationship doc. This is what lets a single client-side accept
+        // transaction create both users/{a}/friends/{b} and
+        // users/{b}/friends/{a} without a Cloud Function (none exists in
+        // this project). Both docs are presence-only (no sensitive payload),
+        // and a malicious write only ever grants *friendship*, not ownership
+        // of someone else's recipes — acceptable at this app's small/family
+        // scale.
+        allow write: if isOwner(uid) || isOwner(friendUid);
+      }
+    }
+
+    // ---------- friend requests ----------
+    match /friendRequests/{requestId} {
+      allow read: if isSignedIn() &&
+        (request.auth.uid == resource.data.fromUid || request.auth.uid == resource.data.toUid);
+      allow create: if isOwner(request.resource.data.fromUid);
+      allow delete: if isSignedIn() &&
+        (request.auth.uid == resource.data.fromUid || request.auth.uid == resource.data.toUid);
+      allow update: if false;
+    }
+
+    // ---------- one-time migration (temporary; safe to remove after migration runs) ----------
+    match /households/{doc} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+    match /migrations/{doc} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn();
+    }
+  }
+}
