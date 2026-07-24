@@ -323,3 +323,9 @@ main { padding: 32px 20px 64px; }
 .friend-list .friend-name { font-weight: 700; cursor: pointer; }
 .friend-list .friend-name:hover { color: var(--pistachio-dark); }
 .friend-actions { display: flex; gap: 8px; }
+
+/* ===== Collections ===== */
+.collection-row { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 10px; }
+.collection-visibility { font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; }
+.share-link-box { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.share-link-box input { flex: 1; font-size: 12.5px; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--cream); }

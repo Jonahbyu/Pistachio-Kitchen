@@ -42,6 +42,7 @@
           <div class="menu-list" id="menuList" hidden>
             <button data-action="account">👤  Account / Sync…</button>
             <button data-action="friends">🧑‍🤝‍🧑  Friends…</button>
+            <button data-action="collections">📁  Collections…</button>
             <button data-action="export">⬇️  Backup / Export</button>
             <button data-action="import">⬆️  Import backup</button>
             <button data-action="loadSamples">🌱  Load sample recipes</button>
@@ -234,6 +235,39 @@
 
         <h3 style="margin-top:24px;">Your friends</h3>
         <ul class="friend-list" id="friendsList"></ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== Collections modal ===== -->
+  <div class="modal-backdrop" id="collectionsModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="collectionsModalTitle">
+      <div class="modal-head">
+        <h2 id="collectionsModalTitle">Collections</h2>
+        <button class="icon-btn" id="closeCollectionsModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="newCollectionForm" class="field-row" style="align-items:flex-end;">
+          <div class="field" style="flex:1;margin-bottom:0;">
+            <label for="f-collection-name">New collection name</label>
+            <input id="f-collection-name" name="name" placeholder="Holiday Baking" autocomplete="off" />
+          </div>
+          <button type="submit" class="btn btn-primary">Create</button>
+        </form>
+        <ul class="friend-list" id="collectionsList" style="margin-top:20px;"></ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== Add-to-collection modal (opened from a recipe) ===== -->
+  <div class="modal-backdrop" id="addToCollectionModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addToCollectionTitle">
+      <div class="modal-head">
+        <h2 id="addToCollectionTitle">Add to collection</h2>
+        <button class="icon-btn" id="closeAddToCollectionModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <ul class="friend-list" id="addToCollectionList"></ul>
       </div>
     </div>
   </div>

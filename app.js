@@ -275,6 +275,8 @@
     if (deleteBtn) deleteBtn.onclick = () => deleteRecipe(r.id);
     const shareBtn = $("#shareBtn");
     if (shareBtn) shareBtn.onclick = () => shareRecipe(r);
+    const addToCollectionBtn = $("#addToCollectionBtn");
+    if (addToCollectionBtn) addToCollectionBtn.onclick = () => openAddToCollection(r.id);
   }
 
   function recipeCardHtml(r) {
@@ -295,6 +297,7 @@
           <div class="recipe-actions">
             <button class="btn btn-primary" id="printBtn">🖨️ Print</button>
             <button class="btn btn-ghost" id="shareBtn">🔗 Share</button>
+            <button class="btn btn-ghost" id="addToCollectionBtn">📁 Add to Collection</button>
             <button class="btn btn-ghost" id="editBtn">✏️ Edit</button>
             <button class="btn btn-ghost" id="deleteBtn">🗑️ Delete</button>
           </div>
@@ -693,6 +696,143 @@
   function openFriendsModal() { $("#friendsModal").hidden = false; }
   function closeFriendsModal() { $("#friendsModal").hidden = true; }
 
+  // ---------- Collections ----------
+  let unsubCollections = null;
+  let collectionsCache = [];
+
+  function initCollectionsUI() {
+    if (unsubCollections) unsubCollections();
+    unsubCollections = Cloud.watchMyCollections(
+      (cols) => { collectionsCache = cols; renderCollectionsList(); },
+      (err) => console.error(err)
+    );
+  }
+
+  function renderCollectionsList() {
+    const list = $("#collectionsList");
+    if (!list) return;
+    list.innerHTML = collectionsCache.length
+      ? collectionsCache.map((c) => {
+          const shareUrl = c.shareEnabled && c.shareId
+            ? `${location.origin}${location.pathname}?shared=${encodeURIComponent(c.shareId)}` : "";
+          return `
+        <li>
+          <div class="collection-row">
+            <div>
+              <strong>${esc(c.name)}</strong>
+              <span class="collection-visibility">${(c.recipeIds || []).length} recipe${(c.recipeIds || []).length === 1 ? "" : "s"}</span>
+            </div>
+            <div class="friend-actions">
+              <button class="btn btn-ghost" data-share="${esc(c.id)}">${c.shareEnabled ? "Unshare" : "Share link"}</button>
+              <button class="btn btn-ghost" data-delcol="${esc(c.id)}">Delete</button>
+            </div>
+          </div>
+          ${shareUrl ? `<div class="share-link-box"><input readonly value="${esc(shareUrl)}" onclick="this.select()" /></div>` : ""}
+        </li>`;
+        }).join("")
+      : `<li style="color:var(--ink-soft);">No collections yet — create one above.</li>`;
+
+    list.querySelectorAll("[data-share]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const c = collectionsCache.find((x) => x.id === btn.dataset.share);
+        if (c.shareEnabled) {
+          await Cloud.disableShareLink(c.id, c.shareId);
+        } else {
+          await Cloud.enableShareLink(c.id);
+        }
+      }));
+    list.querySelectorAll("[data-delcol]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        if (confirm("Delete this collection? Recipes inside it are not deleted.")) {
+          Cloud.deleteCollectionDoc(btn.dataset.delcol);
+        }
+      }));
+  }
+
+  async function submitNewCollection(e) {
+    e.preventDefault();
+    const name = e.target.name.value.trim();
+    if (!name) return;
+    await Cloud.saveCollection({ name, recipeIds: [] });
+    e.target.reset();
+    toast("Collection created 📁");
+  }
+
+  function openCollectionsModal() { $("#collectionsModal").hidden = false; }
+  function closeCollectionsModal() { $("#collectionsModal").hidden = true; }
+
+  function openAddToCollection(recipeId) {
+    const list = $("#addToCollectionList");
+    list.innerHTML = collectionsCache.length
+      ? collectionsCache.map((c) => {
+          const inCollection = (c.recipeIds || []).includes(recipeId);
+          return `<li>
+            <span>${esc(c.name)}</span>
+            <button class="btn ${inCollection ? "btn-primary" : "btn-ghost"}" data-toggle="${esc(c.id)}">
+              ${inCollection ? "✓ Added" : "Add"}
+            </button>
+          </li>`;
+        }).join("")
+      : `<li style="color:var(--ink-soft);">No collections yet. Create one from the menu first.</li>`;
+
+    list.querySelectorAll("[data-toggle]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const c = collectionsCache.find((x) => x.id === btn.dataset.toggle);
+        const has = (c.recipeIds || []).includes(recipeId);
+        const recipeIds = has
+          ? c.recipeIds.filter((id) => id !== recipeId)
+          : [...(c.recipeIds || []), recipeId];
+        await Cloud.saveCollection({ id: c.id, recipeIds });
+        openAddToCollection(recipeId); // re-render with updated state
+      }));
+
+    $("#addToCollectionModal").hidden = false;
+  }
+  function closeAddToCollection() { $("#addToCollectionModal").hidden = true; }
+
+  // ---------- Shared collection viewer (no login required) ----------
+  async function checkForSharedCollectionLink() {
+    const params = new URLSearchParams(location.search);
+    const shareId = params.get("shared");
+    if (!shareId || !window.Cloud) return false;
+    if (!Cloud.ready()) return false;
+    Cloud.init();
+    const result = await Cloud.fetchSharedCollection(shareId);
+    if (!result) { toast("That share link is no longer valid."); return false; }
+    renderSharedCollectionView(result);
+    return true;
+  }
+
+  function renderSharedCollectionView({ collection, recipes: sharedRecipes }) {
+    document.body.innerHTML = `
+      <main class="wrap" style="padding:40px 20px;">
+        <div class="grid-head">
+          <h1>${esc(collection.name)}</h1>
+          <p class="grid-count">${sharedRecipes.length} recipe${sharedRecipes.length === 1 ? "" : "s"} shared with you</p>
+        </div>
+        <div class="recipe-grid" id="sharedGrid"></div>
+      </main>`;
+    const grid = $("#sharedGrid");
+    grid.innerHTML = sharedRecipes.map((r) => `
+      <article class="card" data-id="${r.id}">
+        <div class="card-photo">${r.image ? `<img src="${r.image}" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}</div>
+        <div class="card-body">
+          <h3 class="card-title">${esc(r.title)}</h3>
+          ${r.description ? `<p class="card-desc">${esc(r.description)}</p>` : ""}
+        </div>
+      </article>`).join("");
+    $$(".card", grid).forEach((c) => c.addEventListener("click", () => {
+      const r = sharedRecipes.find((x) => x.id === c.dataset.id);
+      grid.parentElement.innerHTML = "";
+      const wrap = document.createElement("div");
+      wrap.className = "wrap";
+      wrap.innerHTML = recipeCardHtml(r);
+      grid.parentElement.appendChild(wrap);
+      const actions = wrap.querySelector(".recipe-actions");
+      if (actions) actions.remove();
+    }));
+  }
+
   // ---------- Friend profile page ----------
   async function showFriendProfile(uid, username) {
     closeFriendsModal();
@@ -778,7 +918,7 @@
     menuList.addEventListener("click", (e) => {
       const action = e.target.dataset.action;
       if (!action) return;
-      ({ export: exportAll, import: () => $("#importFile").click(), loadSamples, clearAll, account: openAccountSettings, friends: openFriendsModal }[action] || (() => {}))();
+      ({ export: exportAll, import: () => $("#importFile").click(), loadSamples, clearAll, account: openAccountSettings, friends: openFriendsModal, collections: openCollectionsModal }[action] || (() => {}))();
     });
     $("#importFile").addEventListener("change", importAll);
 
@@ -804,9 +944,18 @@
     $("#addFriendForm").addEventListener("submit", submitAddFriend);
     $("#friendsModal").addEventListener("click", (e) => { if (e.target.id === "friendsModal") closeFriendsModal(); });
 
-    renderFilters();
-    renderGrid();
-    cloudInit();
+    $("#closeCollectionsModal").onclick = closeCollectionsModal;
+    $("#newCollectionForm").addEventListener("submit", submitNewCollection);
+    $("#collectionsModal").addEventListener("click", (e) => { if (e.target.id === "collectionsModal") closeCollectionsModal(); });
+    $("#closeAddToCollectionModal").onclick = closeAddToCollection;
+    $("#addToCollectionModal").addEventListener("click", (e) => { if (e.target.id === "addToCollectionModal") closeAddToCollection(); });
+
+    checkForSharedCollectionLink().then((handled) => {
+      if (handled) return;
+      renderFilters();
+      renderGrid();
+      cloudInit();
+    });
   }
 
   document.addEventListener("DOMContentLoaded", init);
