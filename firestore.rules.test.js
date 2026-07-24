@@ -385,7 +385,22 @@ test("a friend request cannot be created with a non-pending status", async () =>
   );
 });
 
+test("a friend request cannot be created with fromUid equal to toUid", async () => {
+  await assertFails(
+    ownerCtx("alice").collection("friendRequests").doc("alice_alice").set({
+      fromUid: "alice", toUid: "alice", status: "pending",
+    })
+  );
+});
+
 // ---------- friends subcollection ----------
+//
+// Consent is enforced by requiring the CALLER to be the recipient (toUid) of
+// a pending request — never the sender (fromUid) — for either side of the
+// friends-subcollection write. This is what stops a sender from unilaterally
+// completing a friendship they initiated: creating a pending request naming
+// a victim as toUid is not, by itself, enough — only the actual toUid can
+// trigger the write, for both sides, in the real accept flow.
 
 test("a user can read their own friends list", async () => {
   await seed(async (db) => {
@@ -405,18 +420,18 @@ test("a user cannot read another user's friends list", async () => {
   );
 });
 
-test("either party can write both sides of the friends subcollection once a pending request exists", async () => {
+test("the recipient of a pending request can write both sides of the friendship (the real accept flow)", async () => {
   await seed(async (db) => {
     await db.collection("friendRequests").doc("alice_bob").set({
-      fromUid: "alice", toUid: "bob", status: "pending",
+      fromUid: "bob", toUid: "alice", status: "pending",
     });
   });
-  const alice = ownerCtx("alice");
-  await assertSucceeds(
-    alice.collection("users").doc("bob").collection("friends").doc("alice").set({})
-  );
+  const alice = ownerCtx("alice"); // alice is toUid — she is the one accepting
   await assertSucceeds(
     alice.collection("users").doc("alice").collection("friends").doc("bob").set({})
+  );
+  await assertSucceeds(
+    alice.collection("users").doc("bob").collection("friends").doc("alice").set({})
   );
 });
 
@@ -430,17 +445,37 @@ test("CRITICAL: a user cannot unilaterally write themselves into someone else's 
   );
 });
 
-test("a user cannot self-approve a friendship by writing a request and the friends doc without the other party's involvement, using a non-pending status", async () => {
-  // Even if bob first writes a request at the right doc id, he can't mark it
-  // pre-accepted (status must be "pending" per the friendRequests create
-  // rule, already tested above) or otherwise skip the pending-request check.
-  await seed(async (db) => {
-    await db.collection("friendRequests").doc("alice_bob").set({
-      fromUid: "bob", toUid: "alice", status: "accepted",
-    });
+test("CRITICAL: the SENDER of their own self-created pending request cannot complete the friendship themselves", async () => {
+  // A second review round caught that requiring merely "a pending request
+  // exists" was not enough: bob could create his own pending request naming
+  // alice as toUid, then immediately write both friends docs himself,
+  // identical in effect to the original bug with one extra step. The fix
+  // requires the caller be the request's actual toUid — bob, as fromUid, can
+  // never satisfy that for his own request, no matter who he names as toUid.
+  await ownerCtx("bob").collection("friendRequests").doc("alice_bob").set({
+    fromUid: "bob", toUid: "alice", status: "pending",
   });
   await assertFails(
     ownerCtx("bob").collection("users").doc("alice").collection("friends").doc("bob").set({})
+  );
+  await assertFails(
+    ownerCtx("bob").collection("users").doc("bob").collection("friends").doc("alice").set({})
+  );
+});
+
+test("the sender cannot write the friends doc even once a pending request they sent exists (only the recipient can)", async () => {
+  await seed(async (db) => {
+    await db.collection("friendRequests").doc("alice_bob").set({
+      fromUid: "alice", toUid: "bob", status: "pending",
+    });
+  });
+  // alice is fromUid (the sender) here — she cannot complete the friendship;
+  // only bob (toUid, the recipient) can.
+  await assertFails(
+    ownerCtx("alice").collection("users").doc("alice").collection("friends").doc("bob").set({})
+  );
+  await assertFails(
+    ownerCtx("alice").collection("users").doc("bob").collection("friends").doc("alice").set({})
   );
 });
 

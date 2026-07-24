@@ -25,9 +25,20 @@ service cloud.firestore {
       return uidA < uidB ? uidA + '_' + uidB : uidB + '_' + uidA;
     }
 
-    function hasPendingRequestBetween(uidA, uidB) {
+    // True only if there is a pending request between uidA and uidB, AND the
+    // CALLER is that request's toUid (the recipient, not the sender). This
+    // is what actually enforces consent: the sender of a friendRequests doc
+    // can never single-handedly complete the friendship — only the person
+    // who received the request can trigger the acceptance write. Without
+    // the toUid-is-caller check, a user could create their own "pending"
+    // request naming a victim as toUid, then immediately write both sides
+    // of the friends subcollection themselves — identical in effect to the
+    // original unilateral-write bug, just with one extra self-serve step.
+    function callerIsRecipientOfPendingRequest(uidA, uidB) {
       let reqPath = /databases/$(database)/documents/friendRequests/$(requestDocId(uidA, uidB));
-      return exists(reqPath) && get(reqPath).data.status == 'pending';
+      return exists(reqPath)
+        && get(reqPath).data.status == 'pending'
+        && get(reqPath).data.toUid == request.auth.uid;
     }
 
     // ---------- recipes ----------
@@ -100,30 +111,33 @@ service cloud.firestore {
 
       match /friends/{friendUid} {
         allow read: if isOwner(uid);
-        // Creating a friends-subcollection doc requires BOTH: (1) the caller
-        // is a party to it (isOwner(uid) || isOwner(friendUid) — needed
-        // since there's no Cloud Function to write both sides atomically
-        // from a trusted server context), AND (2) a pending friendRequests
-        // doc between these exact two users still exists at write time. The
-        // accept flow writes both friends-docs in the same batch as the
-        // request delete, so the request doc is still present when
-        // Firestore validates these two writes (each write in a batch is
-        // checked against pre-batch state, before any other write in that
-        // same batch is applied).
+        // Creating a friends-subcollection doc (either side: users/uid/friends/friendUid
+        // or its mirror) is only allowed to the CALLER who is the recipient
+        // (toUid) of a pending friendRequests doc between uid and friendUid.
+        // The accept flow (triggered by the recipient clicking "Accept" in
+        // their own incoming-requests inbox) writes BOTH sides of the
+        // friendship in one batch, so the recipient — not the sender — is
+        // the caller for both writes, even the one that isn't "their own"
+        // subcollection. This is what actually enforces consent: the
+        // sender of a request can never single-handedly complete a
+        // friendship, no matter what they write or how many steps they take.
         //
-        // This closes a critical gap where isOwner(uid) || isOwner(friendUid)
-        // alone let either party unilaterally write themselves into the
-        // OTHER person's friends list with zero request or consent — e.g.
-        // bob could write users/alice/friends/bob directly, satisfying
-        // isOwner(friendUid), instantly granting himself friends-visibility
-        // access to alice's content without alice ever seeing a request.
-        // Requiring a real pending request between uid and friendUid closes
-        // that: a friendship can now only be created as part of a genuine
-        // accept flow, never unilaterally.
-        //
+        // FIXED TWICE during review: draft 1 used isOwner(uid) ||
+        // isOwner(friendUid) alone, letting anyone write themselves into
+        // anyone else's friends list unilaterally. Draft 2 added "a pending
+        // request exists between these two users," but didn't check WHO
+        // created it — an attacker could create their own pending request
+        // naming a victim as toUid, then immediately complete the
+        // friendship themselves, identical in effect to draft 1 with one
+        // extra step. This final version requires the caller be the
+        // request's actual toUid, which the caller cannot themselves set
+        // to their own uid when THEY are the sender (see the friendRequests
+        // create rule below: fromUid must be the caller, and fromUid !=
+        // toUid is enforced there too) — so only genuine third-party
+        // acceptance can create a friendship.
+        allow create: if callerIsRecipientOfPendingRequest(uid, friendUid);
         // Deletes (unfriending) don't require a pending request — either
         // party may remove either side of an existing friendship at will.
-        allow create: if (isOwner(uid) || isOwner(friendUid)) && hasPendingRequestBetween(uid, friendUid);
         allow delete: if isOwner(uid) || isOwner(friendUid);
         allow update: if false;
       }
@@ -131,16 +145,18 @@ service cloud.firestore {
 
     // ---------- friend requests ----------
     // Document id must be requestDocId(fromUid, toUid) — a deterministic,
-    // sorted-uid-pair key, not an auto-generated id — so hasPendingRequestBetween()
-    // above can find "the request between these two exact users" by exact
-    // path, since rules cannot run queries inside a condition. Enforcing the
-    // id shape on create also means only one request can ever exist between
-    // any two given users at a time (a second create attempt would collide
-    // with the same doc id and go through `update`, which is denied below).
+    // sorted-uid-pair key, not an auto-generated id — so
+    // callerIsRecipientOfPendingRequest() above can find "the request
+    // between these two exact users" by exact path, since rules cannot run
+    // queries inside a condition. Enforcing the id shape on create also
+    // means only one request can ever exist between any two given users at
+    // a time (a second create attempt would collide with the same doc id
+    // and go through `update`, which is denied below).
     match /friendRequests/{requestId} {
       allow read: if isSignedIn() &&
         (request.auth.uid == resource.data.fromUid || request.auth.uid == resource.data.toUid);
       allow create: if isOwner(request.resource.data.fromUid)
+        && request.resource.data.fromUid != request.resource.data.toUid
         && request.resource.data.status == 'pending'
         && requestId == requestDocId(request.resource.data.fromUid, request.resource.data.toUid);
       allow delete: if isSignedIn() &&
