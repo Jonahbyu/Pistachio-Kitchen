@@ -678,7 +678,14 @@
       e.target.reset();
       toast("Friend request sent 📨");
     } catch (err) {
-      $("#friendAddError").textContent = err.message;
+      // A pending request between these two users already exists (either
+      // direction) — Firestore rejects the second write as permission-denied
+      // since the deterministic request doc already exists and updates to
+      // it are disallowed. Show a friendly message instead of the raw
+      // Firestore error text.
+      $("#friendAddError").textContent = err.code === "permission-denied"
+        ? "You already have a pending request with this person."
+        : err.message;
       $("#friendAddError").hidden = false;
     }
   }
