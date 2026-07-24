@@ -221,6 +221,7 @@
           <h3 class="card-title">${esc(r.title)}</h3>
           ${r.description ? `<p class="card-desc">${esc(r.description)}</p>` : ""}
           ${(r.tags || []).length ? `<div class="card-tags">${r.tags.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
+          <span class="visibility-badge visibility-${esc(r.visibility || "private")}">${{ private: "🔒 Private", friends: "👥 Friends", public: "🌍 Public" }[r.visibility] || "🔒 Private"}</span>
           <div class="card-meta">
             ${r.prepTime ? `<span>⏱️ ${esc(r.prepTime)}</span>` : ""}
             ${r.servings ? `<span>🍽️ ${esc(r.servings)}</span>` : ""}
@@ -398,6 +399,7 @@
       $("#editorTitle").textContent = "Edit Recipe";
       form.title.value = r.title || "";
       form.source.value = r.source || "";
+      form.visibility.value = r.visibility || "private";
       form.description.value = r.description || "";
       form.prepTime.value = r.prepTime || "";
       form.cookTime.value = r.cookTime || "";
@@ -413,6 +415,7 @@
       }
     } else {
       $("#editorTitle").textContent = "Add a Recipe";
+      form.visibility.value = "private";
     }
     $("#editorModal").hidden = false;
     setTimeout(() => form.title.focus(), 50);
@@ -450,7 +453,7 @@
     reader.readAsDataURL(file);
   }
 
-  function submitForm(e) {
+  async function submitForm(e) {
     e.preventDefault();
     const form = e.target;
     const data = {
@@ -460,6 +463,7 @@
       prepTime: form.prepTime.value.trim(),
       cookTime: form.cookTime.value.trim(),
       servings: form.servings.value.trim(),
+      visibility: form.visibility.value,
       tags: form.tags.value.split(",").map(t => t.trim()).filter(Boolean),
       ingredients: lines(form.ingredients.value),
       steps: lines(form.steps.value),
@@ -473,30 +477,33 @@
         const idx = recipes.findIndex(x => x.id === editingId);
         recipes[idx] = { ...recipes[idx], ...data };
         save();
+        if (window.Cloud && Cloud.getCurrentUser()) await Cloud.saveRecipe({ id: editingId, ...data });
         closeEditor();
         renderFilters();
         showRecipe(editingId);
         toast("Recipe updated ✅");
       } else {
         const id = uid();
-        recipes.unshift({ id, ...data, created: Date.now() });
+        const created = Date.now();
+        recipes.unshift({ id, ...data, created });
         save();
+        if (window.Cloud && Cloud.getCurrentUser()) await Cloud.saveRecipe({ id, ...data, created });
         closeEditor();
         goHome();
         toast("Recipe saved 🌿");
       }
     } catch (err) {
-      // localStorage quota — usually from too many large photos
-      toast("Couldn't save — storage is full. Try a smaller photo.");
+      toast("Couldn't save — storage is full, or a cloud error occurred.");
       console.error(err);
     }
   }
 
-  function deleteRecipe(id) {
+  async function deleteRecipe(id) {
     const r = recipes.find(x => x.id === id);
     if (!confirm(`Delete “${r.title}”? This can't be undone.`)) return;
     recipes = recipes.filter(x => x.id !== id);
     save();
+    if (window.Cloud && Cloud.getCurrentUser()) await Cloud.deleteRecipeDoc(id);
     goHome();
     toast("Recipe deleted");
   }

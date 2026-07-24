@@ -310,3 +310,9 @@ main { padding: 32px 20px 64px; }
 .auth-tabs { display: flex; gap: 4px; margin-bottom: 18px; border: 1px solid var(--line); border-radius: 999px; padding: 3px; }
 .auth-tab { flex: 1; font-family: var(--sans); font-weight: 700; font-size: 13.5px; padding: 8px 0; border: none; border-radius: 999px; background: none; color: var(--ink-soft); cursor: pointer; transition: .15s; }
 .auth-tab.active { background: var(--pistachio-deep); color: #fff; }
+
+/* ===== Visibility badge ===== */
+.visibility-badge { align-self: flex-start; font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; }
+.visibility-private { background: #f1eee6; color: #7a6f52; }
+.visibility-friends { background: var(--pistachio-mist); color: var(--pistachio-dark); }
+.visibility-public { background: #e6f0fb; color: #2d6ca6; }
