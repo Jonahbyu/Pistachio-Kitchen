@@ -61,11 +61,12 @@ service cloud.firestore {
     match /collections/{collectionId} {
       // Share-link resolution is always a get()-by-id (never a query) —
       // see the shareLinks block below for why. This get rule allows that
-      // lookup to succeed once shareEnabled is true, independent of the
-      // collection's own visibility field.
+      // lookup to succeed once shareEnabled is true. Sharing a collection is
+      // the ONLY mechanism for exposing it to anyone other than its owner —
+      // there is no separate friends/public visibility level for collections
+      // themselves (unlike recipes), since the app's UI never exposes a way
+      // to set one.
       allow get: if isOwner(resource.data.ownerId)
-        || resource.data.visibility == 'public'
-        || (resource.data.visibility == 'friends' && isFriendOf(resource.data.ownerId))
         || resource.data.get('shareEnabled', false) == true;
 
       // Only the owner ever needs to list collections (their own management

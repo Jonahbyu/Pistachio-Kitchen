@@ -154,7 +154,17 @@
       .where("toUid", "==", currentUser.uid)
       .where("status", "==", "pending")
       .onSnapshot(
-        (snap) => onChange(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+        async (snap) => {
+          const requests = await Promise.all(
+            snap.docs.map(async (d) => {
+              const data = d.data();
+              const profile = await db.collection("users").doc(data.fromUid).get();
+              const fromUsername = profile.exists ? profile.data().username : data.fromUid;
+              return { id: d.id, ...data, fromUsername };
+            })
+          );
+          onChange(requests);
+        },
         onError
       );
   }

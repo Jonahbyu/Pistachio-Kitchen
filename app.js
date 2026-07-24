@@ -47,7 +47,17 @@
     Cloud.onAuthChange((user) => {
       updateAuthUI(user);
       if (unsubMyRecipes) { unsubMyRecipes(); unsubMyRecipes = null; }
-      if (!user) { setSyncStatus("signed-out", "Signed out"); recipes = []; renderFilters(); renderGrid(); return; }
+      if (!user) {
+        // Also tear down the friends/requests/collections listeners on
+        // sign-out — otherwise they keep streaming Firestore updates for
+        // the just-signed-out user indefinitely, since initFriendsUI()/
+        // initCollectionsUI() only clean up their OWN previous subscription
+        // on the next sign-in, not on sign-out itself.
+        if (unsubFriends) { unsubFriends(); unsubFriends = null; }
+        if (unsubRequests) { unsubRequests(); unsubRequests = null; }
+        if (unsubCollections) { unsubCollections(); unsubCollections = null; }
+        setSyncStatus("signed-out", "Signed out"); recipes = []; renderFilters(); renderGrid(); return;
+      }
       if (!user.username) return; // profile still loading
 
       setSyncStatus("syncing", "Syncing…");
@@ -653,7 +663,7 @@
     section.hidden = false;
     list.innerHTML = requests.map((r) => `
       <li>
-        <span>${esc(r.fromUid)}</span>
+        <span>${esc(r.fromUsername || r.fromUid)}</span>
         <span class="friend-actions">
           <button class="btn btn-primary" data-accept="${esc(r.id)}">Accept</button>
           <button class="btn btn-ghost" data-decline="${esc(r.id)}">Decline</button>
