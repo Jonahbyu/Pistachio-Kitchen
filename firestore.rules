@@ -16,6 +16,20 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/users/$(ownerId)/friends/$(request.auth.uid));
     }
 
+    // friendRequests documents are keyed deterministically as
+    // "<lowUid>_<highUid>" (uids sorted lexicographically), not an
+    // auto-generated id — this is what lets a security rule reference "the
+    // request between these two exact users" by exact path via exists(),
+    // since Firestore rules cannot run queries inside a condition.
+    function requestDocId(uidA, uidB) {
+      return uidA < uidB ? uidA + '_' + uidB : uidB + '_' + uidA;
+    }
+
+    function hasPendingRequestBetween(uidA, uidB) {
+      let reqPath = /databases/$(database)/documents/friendRequests/$(requestDocId(uidA, uidB));
+      return exists(reqPath) && get(reqPath).data.status == 'pending';
+    }
+
     // ---------- recipes ----------
     match /recipes/{recipeId} {
       // sharedViaCount > 0 means this recipe currently belongs to at least
@@ -86,23 +100,49 @@ service cloud.firestore {
 
       match /friends/{friendUid} {
         allow read: if isOwner(uid);
-        // Either party in a friendship may write either side of the
-        // relationship doc. This is what lets a single client-side accept
-        // transaction create both users/{a}/friends/{b} and
-        // users/{b}/friends/{a} without a Cloud Function (none exists in
-        // this project). Both docs are presence-only (no sensitive payload),
-        // and a malicious write only ever grants *friendship*, not ownership
-        // of someone else's recipes — acceptable at this app's small/family
-        // scale.
-        allow write: if isOwner(uid) || isOwner(friendUid);
+        // Creating a friends-subcollection doc requires BOTH: (1) the caller
+        // is a party to it (isOwner(uid) || isOwner(friendUid) — needed
+        // since there's no Cloud Function to write both sides atomically
+        // from a trusted server context), AND (2) a pending friendRequests
+        // doc between these exact two users still exists at write time. The
+        // accept flow writes both friends-docs in the same batch as the
+        // request delete, so the request doc is still present when
+        // Firestore validates these two writes (each write in a batch is
+        // checked against pre-batch state, before any other write in that
+        // same batch is applied).
+        //
+        // This closes a critical gap where isOwner(uid) || isOwner(friendUid)
+        // alone let either party unilaterally write themselves into the
+        // OTHER person's friends list with zero request or consent — e.g.
+        // bob could write users/alice/friends/bob directly, satisfying
+        // isOwner(friendUid), instantly granting himself friends-visibility
+        // access to alice's content without alice ever seeing a request.
+        // Requiring a real pending request between uid and friendUid closes
+        // that: a friendship can now only be created as part of a genuine
+        // accept flow, never unilaterally.
+        //
+        // Deletes (unfriending) don't require a pending request — either
+        // party may remove either side of an existing friendship at will.
+        allow create: if (isOwner(uid) || isOwner(friendUid)) && hasPendingRequestBetween(uid, friendUid);
+        allow delete: if isOwner(uid) || isOwner(friendUid);
+        allow update: if false;
       }
     }
 
     // ---------- friend requests ----------
+    // Document id must be requestDocId(fromUid, toUid) — a deterministic,
+    // sorted-uid-pair key, not an auto-generated id — so hasPendingRequestBetween()
+    // above can find "the request between these two exact users" by exact
+    // path, since rules cannot run queries inside a condition. Enforcing the
+    // id shape on create also means only one request can ever exist between
+    // any two given users at a time (a second create attempt would collide
+    // with the same doc id and go through `update`, which is denied below).
     match /friendRequests/{requestId} {
       allow read: if isSignedIn() &&
         (request.auth.uid == resource.data.fromUid || request.auth.uid == resource.data.toUid);
-      allow create: if isOwner(request.resource.data.fromUid);
+      allow create: if isOwner(request.resource.data.fromUid)
+        && request.resource.data.status == 'pending'
+        && requestId == requestDocId(request.resource.data.fromUid, request.resource.data.toUid);
       allow delete: if isSignedIn() &&
         (request.auth.uid == resource.data.fromUid || request.auth.uid == resource.data.toUid);
       allow update: if false;

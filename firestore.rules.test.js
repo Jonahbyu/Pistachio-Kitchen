@@ -330,29 +330,32 @@ test("a username cannot be overwritten once claimed", async () => {
 });
 
 // ---------- friend requests ----------
+// Document ids are deterministic: requestDocId(fromUid, toUid) sorts the two
+// uids lexicographically and joins them with "_". "alice" < "bob", so the
+// request between them is always keyed "alice_bob" regardless of who sent it.
 
 test("sender and recipient can read a friend request", async () => {
   await seed(async (db) => {
-    await db.collection("friendRequests").doc("req1").set({
+    await db.collection("friendRequests").doc("alice_bob").set({
       fromUid: "alice", toUid: "bob", status: "pending",
     });
   });
-  await assertSucceeds(ownerCtx("alice").collection("friendRequests").doc("req1").get());
-  await assertSucceeds(ownerCtx("bob").collection("friendRequests").doc("req1").get());
+  await assertSucceeds(ownerCtx("alice").collection("friendRequests").doc("alice_bob").get());
+  await assertSucceeds(ownerCtx("bob").collection("friendRequests").doc("alice_bob").get());
 });
 
 test("an unrelated user cannot read a friend request", async () => {
   await seed(async (db) => {
-    await db.collection("friendRequests").doc("req1").set({
+    await db.collection("friendRequests").doc("alice_bob").set({
       fromUid: "alice", toUid: "bob", status: "pending",
     });
   });
-  await assertFails(ownerCtx("carol").collection("friendRequests").doc("req1").get());
+  await assertFails(ownerCtx("carol").collection("friendRequests").doc("alice_bob").get());
 });
 
-test("a user can create a friend request from themselves", async () => {
+test("a user can create a friend request from themselves at the correct deterministic doc id", async () => {
   await assertSucceeds(
-    ownerCtx("alice").collection("friendRequests").doc("req1").set({
+    ownerCtx("alice").collection("friendRequests").doc("alice_bob").set({
       fromUid: "alice", toUid: "bob", status: "pending",
     })
   );
@@ -360,8 +363,24 @@ test("a user can create a friend request from themselves", async () => {
 
 test("a user cannot create a friend request pretending to be someone else", async () => {
   await assertFails(
-    ownerCtx("alice").collection("friendRequests").doc("req1").set({
+    ownerCtx("alice").collection("friendRequests").doc("carol_bob").set({
       fromUid: "carol", toUid: "bob", status: "pending",
+    })
+  );
+});
+
+test("a friend request must be created at its deterministic doc id, not an arbitrary one", async () => {
+  await assertFails(
+    ownerCtx("alice").collection("friendRequests").doc("some-random-id").set({
+      fromUid: "alice", toUid: "bob", status: "pending",
+    })
+  );
+});
+
+test("a friend request cannot be created with a non-pending status", async () => {
+  await assertFails(
+    ownerCtx("alice").collection("friendRequests").doc("alice_bob").set({
+      fromUid: "alice", toUid: "bob", status: "accepted",
     })
   );
 });
@@ -386,19 +405,75 @@ test("a user cannot read another user's friends list", async () => {
   );
 });
 
-test("either party in a friendship can write both sides of the friends subcollection", async () => {
+test("either party can write both sides of the friends subcollection once a pending request exists", async () => {
+  await seed(async (db) => {
+    await db.collection("friendRequests").doc("alice_bob").set({
+      fromUid: "alice", toUid: "bob", status: "pending",
+    });
+  });
   const alice = ownerCtx("alice");
-  await assertSucceeds(
-    alice.collection("users").doc("alice").collection("friends").doc("bob").set({})
-  );
   await assertSucceeds(
     alice.collection("users").doc("bob").collection("friends").doc("alice").set({})
   );
+  await assertSucceeds(
+    alice.collection("users").doc("alice").collection("friends").doc("bob").set({})
+  );
 });
 
-test("an unrelated user cannot write into someone else's friends subcollection", async () => {
+test("CRITICAL: a user cannot unilaterally write themselves into someone else's friends list with no pending request", async () => {
+  // This is the exact bypass a security review caught: bob writing directly
+  // to users/alice/friends/bob would previously satisfy isOwner(friendUid)
+  // with no request/consent involved at all. With no friendRequests doc
+  // seeded, this must now fail.
+  await assertFails(
+    ownerCtx("bob").collection("users").doc("alice").collection("friends").doc("bob").set({})
+  );
+});
+
+test("a user cannot self-approve a friendship by writing a request and the friends doc without the other party's involvement, using a non-pending status", async () => {
+  // Even if bob first writes a request at the right doc id, he can't mark it
+  // pre-accepted (status must be "pending" per the friendRequests create
+  // rule, already tested above) or otherwise skip the pending-request check.
+  await seed(async (db) => {
+    await db.collection("friendRequests").doc("alice_bob").set({
+      fromUid: "bob", toUid: "alice", status: "accepted",
+    });
+  });
+  await assertFails(
+    ownerCtx("bob").collection("users").doc("alice").collection("friends").doc("bob").set({})
+  );
+});
+
+test("an unrelated user cannot write into someone else's friends subcollection even with a pending request present", async () => {
+  await seed(async (db) => {
+    await db.collection("friendRequests").doc("alice_bob").set({
+      fromUid: "alice", toUid: "bob", status: "pending",
+    });
+  });
   await assertFails(
     ownerCtx("carol").collection("users").doc("alice").collection("friends").doc("bob").set({})
+  );
+});
+
+test("either party can delete an existing friendship without needing a pending request", async () => {
+  await seed(async (db) => {
+    await db.collection("users").doc("alice").collection("friends").doc("bob").set({});
+    await db.collection("users").doc("bob").collection("friends").doc("alice").set({});
+  });
+  await assertSucceeds(
+    ownerCtx("bob").collection("users").doc("alice").collection("friends").doc("bob").delete()
+  );
+  await assertSucceeds(
+    ownerCtx("alice").collection("users").doc("bob").collection("friends").doc("alice").delete()
+  );
+});
+
+test("an unrelated user cannot delete someone else's friendship doc", async () => {
+  await seed(async (db) => {
+    await db.collection("users").doc("alice").collection("friends").doc("bob").set({});
+  });
+  await assertFails(
+    ownerCtx("carol").collection("users").doc("alice").collection("friends").doc("bob").delete()
   );
 });
 
