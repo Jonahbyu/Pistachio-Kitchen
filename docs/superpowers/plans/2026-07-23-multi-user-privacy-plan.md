@@ -485,7 +485,22 @@ test("a friend request cannot be created with a non-pending status", async () =>
   );
 });
 
+test("a friend request cannot be created with fromUid equal to toUid", async () => {
+  await assertFails(
+    ownerCtx("alice").collection("friendRequests").doc("alice_alice").set({
+      fromUid: "alice", toUid: "alice", status: "pending",
+    })
+  );
+});
+
 // ---------- friends subcollection ----------
+//
+// Consent is enforced by requiring the CALLER to be the recipient (toUid) of
+// a pending request — never the sender (fromUid) — for either side of the
+// friends-subcollection write. This is what stops a sender from unilaterally
+// completing a friendship they initiated: creating a pending request naming
+// a victim as toUid is not, by itself, enough — only the actual toUid can
+// trigger the write, for both sides, in the real accept flow.
 
 test("a user can read their own friends list", async () => {
   await seed(async (db) => {
@@ -505,18 +520,18 @@ test("a user cannot read another user's friends list", async () => {
   );
 });
 
-test("either party can write both sides of the friends subcollection once a pending request exists", async () => {
+test("the recipient of a pending request can write both sides of the friendship (the real accept flow)", async () => {
   await seed(async (db) => {
     await db.collection("friendRequests").doc("alice_bob").set({
-      fromUid: "alice", toUid: "bob", status: "pending",
+      fromUid: "bob", toUid: "alice", status: "pending",
     });
   });
-  const alice = ownerCtx("alice");
-  await assertSucceeds(
-    alice.collection("users").doc("bob").collection("friends").doc("alice").set({})
-  );
+  const alice = ownerCtx("alice"); // alice is toUid — she is the one accepting
   await assertSucceeds(
     alice.collection("users").doc("alice").collection("friends").doc("bob").set({})
+  );
+  await assertSucceeds(
+    alice.collection("users").doc("bob").collection("friends").doc("alice").set({})
   );
 });
 
@@ -530,17 +545,37 @@ test("CRITICAL: a user cannot unilaterally write themselves into someone else's 
   );
 });
 
-test("a user cannot self-approve a friendship by writing a request and the friends doc without the other party's involvement, using a non-pending status", async () => {
-  // Even if bob first writes a request at the right doc id, he can't mark it
-  // pre-accepted (status must be "pending" per the friendRequests create
-  // rule, already tested above) or otherwise skip the pending-request check.
-  await seed(async (db) => {
-    await db.collection("friendRequests").doc("alice_bob").set({
-      fromUid: "bob", toUid: "alice", status: "accepted",
-    });
+test("CRITICAL: the SENDER of their own self-created pending request cannot complete the friendship themselves", async () => {
+  // A second review round caught that requiring merely "a pending request
+  // exists" was not enough: bob could create his own pending request naming
+  // alice as toUid, then immediately write both friends docs himself,
+  // identical in effect to the original bug with one extra step. The fix
+  // requires the caller be the request's actual toUid — bob, as fromUid, can
+  // never satisfy that for his own request, no matter who he names as toUid.
+  await ownerCtx("bob").collection("friendRequests").doc("alice_bob").set({
+    fromUid: "bob", toUid: "alice", status: "pending",
   });
   await assertFails(
     ownerCtx("bob").collection("users").doc("alice").collection("friends").doc("bob").set({})
+  );
+  await assertFails(
+    ownerCtx("bob").collection("users").doc("bob").collection("friends").doc("alice").set({})
+  );
+});
+
+test("the sender cannot write the friends doc even once a pending request they sent exists (only the recipient can)", async () => {
+  await seed(async (db) => {
+    await db.collection("friendRequests").doc("alice_bob").set({
+      fromUid: "alice", toUid: "bob", status: "pending",
+    });
+  });
+  // alice is fromUid (the sender) here — she cannot complete the friendship;
+  // only bob (toUid, the recipient) can.
+  await assertFails(
+    ownerCtx("alice").collection("users").doc("alice").collection("friends").doc("bob").set({})
+  );
+  await assertFails(
+    ownerCtx("alice").collection("users").doc("bob").collection("friends").doc("alice").set({})
   );
 });
 
@@ -639,9 +674,20 @@ service cloud.firestore {
       return uidA < uidB ? uidA + '_' + uidB : uidB + '_' + uidA;
     }
 
-    function hasPendingRequestBetween(uidA, uidB) {
+    // True only if there is a pending request between uidA and uidB, AND the
+    // CALLER is that request's toUid (the recipient, not the sender). This
+    // is what actually enforces consent: the sender of a friendRequests doc
+    // can never single-handedly complete the friendship — only the person
+    // who received the request can trigger the acceptance write. Without
+    // the toUid-is-caller check, a user could create their own "pending"
+    // request naming a victim as toUid, then immediately write both sides
+    // of the friends subcollection themselves — identical in effect to the
+    // original unilateral-write bug, just with one extra self-serve step.
+    function callerIsRecipientOfPendingRequest(uidA, uidB) {
       let reqPath = /databases/$(database)/documents/friendRequests/$(requestDocId(uidA, uidB));
-      return exists(reqPath) && get(reqPath).data.status == 'pending';
+      return exists(reqPath)
+        && get(reqPath).data.status == 'pending'
+        && get(reqPath).data.toUid == request.auth.uid;
     }
 
     // ---------- recipes ----------
@@ -714,33 +760,35 @@ service cloud.firestore {
 
       match /friends/{friendUid} {
         allow read: if isOwner(uid);
-        // Creating a friends-subcollection doc requires BOTH: (1) the caller
-        // is a party to it (isOwner(uid) || isOwner(friendUid) — needed
-        // since there's no Cloud Function to write both sides atomically
-        // from a trusted server context), AND (2) a pending friendRequests
-        // doc between these exact two users still exists at write time. The
-        // accept flow writes both friends-docs in the same batch as the
-        // request delete, so the request doc is still present when
-        // Firestore validates these two writes (each write in a batch is
-        // checked against pre-batch state, before any other write in that
-        // same batch is applied).
+        // Creating a friends-subcollection doc (either side: users/uid/friends/friendUid
+        // or its mirror) is only allowed to the CALLER who is the recipient
+        // (toUid) of a pending friendRequests doc between uid and friendUid.
+        // The accept flow (triggered by the recipient clicking "Accept" in
+        // their own incoming-requests inbox) writes BOTH sides of the
+        // friendship in one batch, so the recipient — not the sender — is
+        // the caller for both writes, even the one that isn't "their own"
+        // subcollection. This is what actually enforces consent: the
+        // sender of a request can never single-handedly complete a
+        // friendship, no matter what they write or how many steps they take.
         //
-        // CORRECTED DURING REVIEW: an earlier draft used only
-        // `isOwner(uid) || isOwner(friendUid)`, which let either party
-        // unilaterally write themselves into the OTHER person's friends
-        // list with zero request or consent — e.g. bob could write
-        // users/alice/friends/bob directly, satisfying isOwner(friendUid),
-        // instantly granting himself friends-visibility access to alice's
-        // content without alice ever seeing a request. This was caught by
-        // an independent code-quality review and is a Critical-severity
-        // bug class (a genuine, one-step, zero-consent privacy bypass).
-        // Requiring a real pending request between uid and friendUid closes
-        // it: a friendship can now only be created as part of a genuine
-        // accept flow, never unilaterally.
-        //
+        // FIXED TWICE during review: draft 1 used isOwner(uid) ||
+        // isOwner(friendUid) alone, letting anyone write themselves into
+        // anyone else's friends list unilaterally (Critical — a genuine,
+        // one-step, zero-consent privacy bypass, e.g. bob writing
+        // users/alice/friends/bob directly). Draft 2 added "a pending
+        // request exists between these two users," but didn't check WHO
+        // created it — an attacker could create their own pending request
+        // naming a victim as toUid, then immediately complete the
+        // friendship themselves, identical in effect to draft 1 with one
+        // extra step (also caught by review). This final version requires
+        // the caller be the request's actual toUid, which the caller
+        // cannot themselves set to their own uid when THEY are the sender
+        // (see the friendRequests create rule below: fromUid must be the
+        // caller, and fromUid != toUid is enforced there too) — so only
+        // genuine third-party acceptance can create a friendship.
+        allow create: if callerIsRecipientOfPendingRequest(uid, friendUid);
         // Deletes (unfriending) don't require a pending request — either
         // party may remove either side of an existing friendship at will.
-        allow create: if (isOwner(uid) || isOwner(friendUid)) && hasPendingRequestBetween(uid, friendUid);
         allow delete: if isOwner(uid) || isOwner(friendUid);
         allow update: if false;
       }
@@ -748,16 +796,18 @@ service cloud.firestore {
 
     // ---------- friend requests ----------
     // Document id must be requestDocId(fromUid, toUid) — a deterministic,
-    // sorted-uid-pair key, not an auto-generated id — so hasPendingRequestBetween()
-    // above can find "the request between these two exact users" by exact
-    // path, since rules cannot run queries inside a condition. Enforcing the
-    // id shape on create also means only one request can ever exist between
-    // any two given users at a time (a second create attempt would collide
-    // with the same doc id and go through `update`, which is denied below).
+    // sorted-uid-pair key, not an auto-generated id — so
+    // callerIsRecipientOfPendingRequest() above can find "the request
+    // between these two exact users" by exact path, since rules cannot run
+    // queries inside a condition. Enforcing the id shape on create also
+    // means only one request can ever exist between any two given users at
+    // a time (a second create attempt would collide with the same doc id
+    // and go through `update`, which is denied below).
     match /friendRequests/{requestId} {
       allow read: if isSignedIn() &&
         (request.auth.uid == resource.data.fromUid || request.auth.uid == resource.data.toUid);
       allow create: if isOwner(request.resource.data.fromUid)
+        && request.resource.data.fromUid != request.resource.data.toUid
         && request.resource.data.status == 'pending'
         && requestId == requestDocId(request.resource.data.fromUid, request.resource.data.toUid);
       allow delete: if isSignedIn() &&
@@ -2397,7 +2447,7 @@ Expected: PASS.
 
 - **Spec coverage:** Visibility levels (Task 8), collections distinct from tags (Task 10), friends with mutual accept (Task 9), username-based lookup (Task 4/9), sign-up (Task 7), migration to `jonahbyu@gmail.com` as Public (Task 6), share links overriding recipe visibility (Task 2/5/10), security enforced server-side (Tasks 1-2) are all covered.
 - **Rules-only testing scope:** per the user's explicit choice, only `firestore.rules` gets automated tests; all `app.js`/`cloud.js` UI and integration behavior is verified manually (Task 12), consistent with this repo having no existing test harness for the frontend.
-- **Friends-subcollection write model — CRITICAL bug found and fixed post-implementation:** the original rule (`allow write: if isOwner(uid) || isOwner(friendUid);`) was intended as a deliberate trade-off for lacking a Cloud Function, but an independent code-quality review proved it was a real, one-step, zero-consent privacy bypass — any signed-in user could write themselves directly into another user's friends subcollection (e.g. bob writing `users/alice/friends/bob` satisfies `isOwner(friendUid)` with no request or acceptance from alice at all), instantly granting themselves `friends`-visibility access to that user's content. This defeated the entire "mutual, request/accept" design goal. Fixed by requiring a matching *pending* `friendRequests` doc to exist at write time (`hasPendingRequestBetween`), which in turn required switching `friendRequests` from auto-generated doc ids to a deterministic `requestDocId(fromUid, toUid)` scheme (sorted uid pair), since Firestore rules cannot run queries inside a condition and can only `exists()`/`get()` an exact, known path. `cloud.js`'s `sendFriendRequest` (Task 5) was updated to write at that deterministic id instead of `.add()`. Deletes (unfriending) still don't require a pending request, only that the caller is a party to the friendship. New tests cover both the fixed bypass directly and the deterministic-id requirements on `friendRequests` creation.
+- **Friends-subcollection write model — CRITICAL bug found and fixed in TWO rounds of review:** Round 1: the original rule (`allow write: if isOwner(uid) || isOwner(friendUid);`) was intended as a deliberate trade-off for lacking a Cloud Function, but an independent code-quality review proved it was a real, one-step, zero-consent privacy bypass — any signed-in user could write themselves directly into another user's friends subcollection (e.g. bob writing `users/alice/friends/bob` satisfies `isOwner(friendUid)` with no request or acceptance from alice at all). First fix: require a matching *pending* `friendRequests` doc to exist at write time, which required switching `friendRequests` from auto-generated doc ids to a deterministic `requestDocId(fromUid, toUid)` scheme (sorted uid pair), since Firestore rules cannot run queries inside a condition and can only `exists()`/`get()` an exact, known path. **Round 2 (a re-review of the fix itself):** this first fix was still incomplete — "a pending request exists" doesn't mean the *target* consented, since the attacker can create that very request themselves (bob creates `friendRequests/alice_bob` naming himself `fromUid` and alice `toUid`, then immediately writes both friends docs — identical bypass, one extra step). The real fix requires the *caller* to be the request's `toUid` specifically (`callerIsRecipientOfPendingRequest`), never the sender — a sender can never complete their own request no matter how many steps they take, since `toUid` is fixed at request-creation time and the create rule also requires `fromUid != toUid`. `cloud.js`'s `sendFriendRequest` (Task 5) writes at the deterministic id instead of `.add()`; `acceptFriendRequest` is only ever invoked by the recipient (the "Accept" button only renders for `toUid`, per `watchIncomingRequests`' `where("toUid","==",currentUser.uid)` filter), which already matches this consent model with no UI changes needed. Deletes (unfriending) still don't require a pending request, only that the caller is a party to the friendship. New tests cover the original bypass, the self-created-request bypass, and that only the true recipient (never the sender) can complete a friendship.
 - **Share-link mechanism (corrected during planning):** the first draft tried to let clients resolve share links via `where("shareId", "==", token)` directly against `collections`, and separately tried to let the recipe-read rule recursively check "is this recipe in some collection with a matching shareId." Both are impossible in Firestore rules — rules cannot see a client's query filter values (so an unauthenticated `where` query can't be validated), and rules cannot recurse or run reverse joins. Verified against Firebase's own documentation ("security rules are not filters — queries are all or nothing") before finalizing the fix: a separate public-`get`-able `shareLinks/{shareId} → {collectionId}` doc for link resolution (`get`, not `list`), plus a denormalized `sharedViaCount` on each recipe kept in sync by `cloud.js` for the recipe-read rule. This also required stripping the "Add to Collection" button from read-only friend-recipe views (Task 9), since a viewer must never be able to write `sharedViaCount` on a recipe they don't own — confirmed by an explicit rules test in Task 2.
 - **`collections` list rule gap (found in a second self-review pass):** an earlier draft of the `collections` `allow list` rule only checked `isSignedIn() && request.query.limit <= 50`, which — because Firestore evaluates `list` rules against the query's entire *potential* result set, not per-returned-document after the fact — would have let any signed-in user list every user's collections (not just their own) as long as they queried in pages of 50 or fewer. Verified the fix against Firebase's documented pattern (`resource.data.ownerId == request.auth.uid` inside a `list` rule genuinely does scope per-potential-document) and corrected the rule to `isOwner(resource.data.ownerId) && request.query.limit <= 50`, with tests proving both a same-owner query succeeds and a spoofed-`ownerId` query from a different user fails.
 - **`shareLinks` cleanup path (found in the same pass):** `deleteCollectionDoc` originally tried to find a collection's share link via `where("collectionId", "==", id)` against `shareLinks`, but the `shareLinks` rules intentionally grant no `list` at all (there's no safe way to scope "list only the links I own" without extra bookkeeping, and this app never needs to browse all of a user's active links at once). Fixed by also storing `shareId` on the `collections` doc itself, so cleanup — and the Collections UI's share-link display — can reference the exact `shareLinks/{shareId}` doc by id (a `get()`, which the rules do permit) instead of querying. This also removed the need for an in-memory `lastShareLinks` cache in Task 10, and with it the earlier limitation where a generated share URL would disappear from the UI on page reload.
