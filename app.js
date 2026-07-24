@@ -23,20 +23,13 @@
   }
   function save() {
     localStorage.setItem(STORE_KEY, JSON.stringify(recipes));
-    cloudPush();
   }
   function uid() {
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   }
 
-  // ---------- Cloud sync (Firebase) ----------
-  // Recipes are mirrored to a single shared Firestore document, so both signed-in
-  // devices converge on the same list instead of staying stuck in localStorage.
-  const HOUSEHOLD_DOC = "households/shared";
-  let cloudDb = null;
-  let cloudUser = null;
-  let cloudUnsub = null;
-  let applyingRemoteUpdate = false;
+  // ---------- Cloud sync (via cloud.js) ----------
+  let unsubMyRecipes = null;
 
   function setSyncStatus(state, label) {
     const el = $("#syncStatus");
@@ -48,59 +41,38 @@
     el.textContent = `${icons[state] || ""} ${label}`;
   }
 
-  function cloudReady() {
-    return !!(window.firebase && window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey);
-  }
-
   function cloudInit() {
-    if (!cloudReady()) return; // no firebase-config.js provided — app just runs local-only
-    firebase.initializeApp(window.FIREBASE_CONFIG);
-    cloudDb = firebase.firestore();
+    if (!window.Cloud || !Cloud.ready()) return;
+    Cloud.init();
+    Cloud.onAuthChange((user) => {
+      updateAuthUI(user);
+      if (unsubMyRecipes) { unsubMyRecipes(); unsubMyRecipes = null; }
+      if (!user) { setSyncStatus("signed-out", "Signed out"); recipes = []; renderFilters(); renderGrid(); return; }
+      if (!user.username) return; // profile still loading
 
-    firebase.auth().onAuthStateChanged((user) => {
-      cloudUser = user;
-      updateAuthUI();
-      if (cloudUnsub) { cloudUnsub(); cloudUnsub = null; }
-      if (user) {
-        setSyncStatus("syncing", "Syncing…");
-        cloudUnsub = cloudDb.doc(HOUSEHOLD_DOC).onSnapshot(
-          (snap) => {
-            const data = snap.exists ? snap.data().recipes : [];
-            applyingRemoteUpdate = true;
-            recipes = Array.isArray(data) ? data : [];
-            localStorage.setItem(STORE_KEY, JSON.stringify(recipes));
-            renderFilters();
-            renderGrid();
-            applyingRemoteUpdate = false;
-            setSyncStatus("synced", "Synced");
-          },
-          (err) => {
-            console.error(err);
-            setSyncStatus("error", "Sync error");
-          }
-        );
-      } else {
-        setSyncStatus("signed-out", "Signed out");
-      }
+      setSyncStatus("syncing", "Syncing…");
+      unsubMyRecipes = Cloud.watchMyRecipes(
+        (myRecipes) => {
+          recipes = myRecipes;
+          renderFilters();
+          renderGrid();
+          setSyncStatus("synced", "Synced");
+        },
+        (err) => { console.error(err); setSyncStatus("error", "Sync error"); }
+      );
+      initFriendsUI();
+      initCollectionsUI();
     });
   }
 
-  function cloudPush() {
-    if (!cloudDb || !cloudUser || applyingRemoteUpdate) return;
-    setSyncStatus("syncing", "Syncing…");
-    cloudDb.doc(HOUSEHOLD_DOC).set({ recipes, updatedAt: Date.now() })
-      .then(() => setSyncStatus("synced", "Synced"))
-      .catch((err) => {
-        console.error(err);
-        setSyncStatus("error", "Sync failed");
-      });
-  }
-
-  function updateAuthUI() {
-    const signedIn = !!cloudUser;
+  function updateAuthUI(user) {
+    const signedIn = !!user;
     $("#authSignedOut").hidden = signedIn;
     $("#authSignedIn").hidden = !signedIn;
-    if (signedIn) $("#authEmail").textContent = cloudUser.email;
+    if (signedIn) {
+      $("#authEmail").textContent = user.email;
+      $("#authUsername").textContent = user.username || "(loading…)";
+    }
   }
 
   function openAccountSettings() {
@@ -108,32 +80,54 @@
     $("#authForm").reset();
     $("#auth-password").type = "password";
     $("#toggleAuthPassword").checked = false;
-    updateAuthUI();
+    updateAuthUI(Cloud.getCurrentUser());
     $("#accountModal").hidden = false;
   }
   function closeAccountSettings() {
     $("#accountModal").hidden = true;
   }
-  function submitAuthForm(e) {
+
+  function setAuthMode(mode) {
+    $("#authForm").dataset.mode = mode;
+    $$(".auth-tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === mode));
+    $("#usernameField").hidden = mode !== "signup";
+    $("#authSubmit").textContent = mode === "signup" ? "Create Account" : "Sign In";
+  }
+
+  async function submitAuthForm(e) {
     e.preventDefault();
-    if (!cloudReady()) {
-      showAuthError("Cloud sync isn't configured yet.");
-      return;
-    }
+    if (!window.Cloud || !Cloud.ready()) { showAuthError("Cloud sync isn't configured yet."); return; }
     const form = e.target;
     const email = form.email.value.trim();
     const password = form.password.value;
-    firebase.auth().signInWithEmailAndPassword(email, password)
-      .then(() => { closeAccountSettings(); toast("Signed in ✅"); })
-      .catch((err) => showAuthError(err.message));
+    const mode = form.dataset.mode;
+    try {
+      if (mode === "signup") {
+        const username = form.username.value.trim();
+        if (!/^[a-z0-9_]{3,20}$/i.test(username)) {
+          showAuthError("Username must be 3-20 letters, numbers, or underscores.");
+          return;
+        }
+        await Cloud.signUp({ email, password, username });
+        toast("Account created 🌱");
+      } else {
+        await Cloud.signIn({ email, password });
+        toast("Signed in ✅");
+      }
+      closeAccountSettings();
+    } catch (err) {
+      showAuthError(err.message);
+    }
   }
+
   function showAuthError(msg) {
     const el = $("#authError");
     el.textContent = msg;
     el.hidden = false;
   }
+
   function signOutCloud() {
-    firebase.auth().signOut().then(() => toast("Signed out"));
+    Cloud.signOut().then(() => toast("Signed out"));
   }
 
   // ---------- Helpers ----------
@@ -655,6 +649,7 @@
     $("#closeAccountModal").onclick = closeAccountSettings;
     $("#authForm").addEventListener("submit", submitAuthForm);
     $("#authSignOut").onclick = signOutCloud;
+    $$(".auth-tab").forEach((tab) => tab.onclick = () => setAuthMode(tab.dataset.tab));
     $("#accountModal").addEventListener("click", (e) => { if (e.target.id === "accountModal") closeAccountSettings(); });
     $("#toggleAuthPassword").addEventListener("change", (e) => {
       $("#auth-password").type = e.target.checked ? "text" : "password";

@@ -160,14 +160,20 @@
       </div>
       <div class="modal-body">
         <div id="authSignedOut">
-          <p style="margin-top:0;color:var(--ink-soft);font-size:14px;">
-            Sign in so recipes stay synced between devices.
-          </p>
+          <div class="auth-tabs">
+            <button type="button" class="auth-tab active" data-tab="signin">Sign In</button>
+            <button type="button" class="auth-tab" data-tab="signup">Create Account</button>
+          </div>
           <p class="auth-error" id="authError" hidden></p>
-          <form id="authForm">
+
+          <form id="authForm" data-mode="signin">
             <div class="field">
               <label for="auth-email">Email</label>
               <input id="auth-email" name="email" type="email" required autocomplete="username" />
+            </div>
+            <div class="field" id="usernameField" hidden>
+              <label for="auth-username">Username</label>
+              <input id="auth-username" name="username" autocomplete="off" placeholder="pistachio_pat" />
             </div>
             <div class="field">
               <label for="auth-password">Password</label>
@@ -178,13 +184,13 @@
               </label>
             </div>
             <div class="modal-foot">
-              <button type="submit" class="btn btn-primary" id="authSignIn">Sign In</button>
+              <button type="submit" class="btn btn-primary" id="authSubmit">Sign In</button>
             </div>
           </form>
         </div>
 
         <div id="authSignedIn" hidden>
-          <p style="margin-top:0;">Signed in as <strong id="authEmail"></strong></p>
+          <p style="margin-top:0;">Signed in as <strong id="authUsername"></strong> (<span id="authEmail"></span>)</p>
           <p style="color:var(--ink-soft);font-size:14px;">Recipes are syncing across every device you sign into.</p>
           <div class="modal-foot">
             <button type="button" class="btn btn-ghost" id="authSignOut">Sign Out</button>
