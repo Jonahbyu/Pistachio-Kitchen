@@ -1,10 +1,11 @@
-const CACHE = "pistachio-kitchen-v4";
+const CACHE = "pistachio-kitchen-v5";
 
 const APP_SHELL = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
+  "./cloud.js",
   "./firebase-config.js",
   "./manifest.webmanifest",
   "./assets/icon-192.png",
