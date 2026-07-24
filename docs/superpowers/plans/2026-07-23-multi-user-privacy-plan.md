@@ -131,6 +131,10 @@ function ownerCtx(uid) {
   return testEnv.authenticatedContext(uid).firestore();
 }
 
+function ownerCtxWithEmail(uid, email) {
+  return testEnv.authenticatedContext(uid, { email }).firestore();
+}
+
 function anonCtx() {
   return testEnv.unauthenticatedContext().firestore();
 }
@@ -507,10 +511,19 @@ test("a signed-in user can read the legacy household doc", async () => {
   await assertSucceeds(ownerCtx("alice").doc("households/shared").get());
 });
 
-test("a signed-in user can read and write the migration flag", async () => {
-  const alice = ownerCtx("alice");
-  await assertSucceeds(alice.doc("migrations/householdToRecipes").set({ done: true }));
-  await assertSucceeds(alice.doc("migrations/householdToRecipes").get());
+test("the designated migration owner can read and write the migration flag", async () => {
+  const owner = ownerCtxWithEmail("owner-uid", "jonahbyu@gmail.com");
+  await assertSucceeds(owner.doc("migrations/householdToRecipes").set({ done: true }));
+  await assertSucceeds(owner.doc("migrations/householdToRecipes").get());
+});
+
+test("a signed-in user who is not the designated migration owner cannot read or write the migration flag", async () => {
+  await seed(async (db) => {
+    await db.doc("migrations/householdToRecipes").set({ done: true });
+  });
+  const notOwner = ownerCtxWithEmail("alice-uid", "alice@example.com");
+  await assertFails(notOwner.doc("migrations/householdToRecipes").get());
+  await assertFails(notOwner.doc("migrations/householdToRecipes").set({ done: false }));
 });
 ```
 
@@ -640,8 +653,12 @@ service cloud.firestore {
       allow write: if false;
     }
     match /migrations/{doc} {
-      allow read: if isSignedIn();
-      allow write: if isSignedIn();
+      // Only the designated migration owner's account may read/write this
+      // flag — scoped directly via the auth token's email claim, since
+      // Firestore rules can check that with no extra data model. Prevents
+      // any other signed-in user from prematurely marking the migration
+      // "done" or writing garbage into this collection.
+      allow read, write: if isSignedIn() && request.auth.token.email == "jonahbyu@gmail.com";
     }
   }
 }
@@ -2256,3 +2273,5 @@ Expected: PASS.
 - **Share-link mechanism (corrected during planning):** the first draft tried to let clients resolve share links via `where("shareId", "==", token)` directly against `collections`, and separately tried to let the recipe-read rule recursively check "is this recipe in some collection with a matching shareId." Both are impossible in Firestore rules — rules cannot see a client's query filter values (so an unauthenticated `where` query can't be validated), and rules cannot recurse or run reverse joins. Verified against Firebase's own documentation ("security rules are not filters — queries are all or nothing") before finalizing the fix: a separate public-`get`-able `shareLinks/{shareId} → {collectionId}` doc for link resolution (`get`, not `list`), plus a denormalized `sharedViaCount` on each recipe kept in sync by `cloud.js` for the recipe-read rule. This also required stripping the "Add to Collection" button from read-only friend-recipe views (Task 9), since a viewer must never be able to write `sharedViaCount` on a recipe they don't own — confirmed by an explicit rules test in Task 2.
 - **`collections` list rule gap (found in a second self-review pass):** an earlier draft of the `collections` `allow list` rule only checked `isSignedIn() && request.query.limit <= 50`, which — because Firestore evaluates `list` rules against the query's entire *potential* result set, not per-returned-document after the fact — would have let any signed-in user list every user's collections (not just their own) as long as they queried in pages of 50 or fewer. Verified the fix against Firebase's documented pattern (`resource.data.ownerId == request.auth.uid` inside a `list` rule genuinely does scope per-potential-document) and corrected the rule to `isOwner(resource.data.ownerId) && request.query.limit <= 50`, with tests proving both a same-owner query succeeds and a spoofed-`ownerId` query from a different user fails.
 - **`shareLinks` cleanup path (found in the same pass):** `deleteCollectionDoc` originally tried to find a collection's share link via `where("collectionId", "==", id)` against `shareLinks`, but the `shareLinks` rules intentionally grant no `list` at all (there's no safe way to scope "list only the links I own" without extra bookkeeping, and this app never needs to browse all of a user's active links at once). Fixed by also storing `shareId` on the `collections` doc itself, so cleanup — and the Collections UI's share-link display — can reference the exact `shareLinks/{shareId}` doc by id (a `get()`, which the rules do permit) instead of querying. This also removed the need for an in-memory `lastShareLinks` cache in Task 10, and with it the earlier limitation where a generated share URL would disappear from the UI on page reload.
+- **`migrations/{doc}` rule too permissive (found during Task 2's spec-compliance review):** the original rule (`allow read, write: if isSignedIn();`) let ANY signed-in user read/write the migration flag doc, not just the account that owns the legacy data — a stray write from any other user could prematurely mark the migration "done" and permanently prevent it from ever running for the real owner. Fixed by scoping the rule directly to `request.auth.token.email == "jonahbyu@gmail.com"` (Firestore rules can check the auth token's email claim with no extra data model), with tests proving the designated owner succeeds and any other signed-in user is denied both read and write.
+- **Emulator tests never actually ran in this environment:** the machine used for initial implementation has no Java runtime installed, and the Firestore emulator requires one — the user explicitly declined to install a JRE just for this. Task 2 was therefore implemented and manually traced line-by-line against every test case rather than verified by `npm run test:rules`. Anyone continuing this work (or CI) on a machine with a JRE available should run `npm run test:rules` at the first opportunity to get real automated confirmation — the manual trace is a reasonable stopgap, not a substitute.
