@@ -3,3 +3,6 @@ firebase-debug.log
 firestore-debug.log
 ui-debug.log
 .firebase/
+
+# Family cookbook import file — keep off the public Pages site
+madeleine-cookbook-import.json

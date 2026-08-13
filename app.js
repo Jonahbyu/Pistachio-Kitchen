@@ -542,7 +542,7 @@
     const file = e.target.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
         const data = JSON.parse(reader.result);
         if (!Array.isArray(data)) throw new Error("bad format");
@@ -556,8 +556,36 @@
         }
         save();
         goHome();
+
+        // When signed in, the recipe list is driven by the Firestore
+        // listener — a localStorage-only import would be wiped by the next
+        // snapshot. Write each imported recipe to the cloud so it actually
+        // lands in this user's account. The import file's own ids are not
+        // reused as document ids: saveRecipe() lets Firestore assign them,
+        // matching how the editor creates recipes.
+        if (window.Cloud && Cloud.getCurrentUser()) {
+          let done = 0;
+          setSyncStatus("syncing", `Uploading 0/${data.length}…`);
+          try {
+            for (const r of data) {
+              const { id, ...fields } = r;
+              await Cloud.saveRecipe(fields);
+              setSyncStatus("syncing", `Uploading ${++done}/${data.length}…`);
+            }
+            setSyncStatus("synced", "Synced");
+          } catch (err) {
+            // Distinct from the parse failure below: the file was fine, the
+            // upload stopped partway. Say how far it got so the run can be
+            // resumed rather than silently blaming the file.
+            console.error(err);
+            setSyncStatus("error", "Sync error");
+            toast(`Uploaded ${done} of ${data.length} — check your connection and try again`);
+            return;
+          }
+        }
         toast(`Imported ${data.length} recipe${data.length === 1 ? "" : "s"} ✅`);
-      } catch {
+      } catch (err) {
+        console.error(err);
         toast("That file didn't look like a cookbook backup");
       }
     };
