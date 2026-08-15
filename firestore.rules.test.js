@@ -329,6 +329,57 @@ test("a username cannot be overwritten once claimed", async () => {
   );
 });
 
+test("a user can release a username claim they own", async () => {
+  // This is what makes renaming possible: changeUsername() claims the new
+  // name, repoints the profile, then deletes the old claim so the name goes
+  // back into circulation.
+  await seed(async (db) => {
+    await db.collection("usernames").doc("alice").set({ uid: "alice-uid" });
+  });
+  await assertSucceeds(
+    ownerCtx("alice-uid").collection("usernames").doc("alice").delete()
+  );
+});
+
+test("a user cannot release someone else's username claim", async () => {
+  // Without the isOwner check on delete, anyone could free up another user's
+  // name and immediately re-claim it for themselves.
+  await seed(async (db) => {
+    await db.collection("usernames").doc("alice").set({ uid: "alice-uid" });
+  });
+  await assertFails(
+    ownerCtx("bob-uid").collection("usernames").doc("alice").delete()
+  );
+});
+
+test("an anonymous visitor cannot release a username claim", async () => {
+  await seed(async (db) => {
+    await db.collection("usernames").doc("alice").set({ uid: "alice-uid" });
+  });
+  await assertFails(anonCtx().collection("usernames").doc("alice").delete());
+});
+
+test("a renaming user can claim a free name while still holding their old one", async () => {
+  await seed(async (db) => {
+    await db.collection("usernames").doc("alice").set({ uid: "alice-uid" });
+    await db.collection("users").doc("alice-uid").set({ username: "alice", email: "a@example.com" });
+  });
+  const db = ownerCtx("alice-uid");
+  await assertSucceeds(db.collection("usernames").doc("alice2").set({ uid: "alice-uid" }));
+  await assertSucceeds(db.collection("users").doc("alice-uid").set({ username: "alice2" }, { merge: true }));
+  await assertSucceeds(db.collection("usernames").doc("alice").delete());
+});
+
+test("a user cannot rename onto a name someone else already holds", async () => {
+  await seed(async (db) => {
+    await db.collection("usernames").doc("alice").set({ uid: "alice-uid" });
+    await db.collection("usernames").doc("bob").set({ uid: "bob-uid" });
+  });
+  await assertFails(
+    ownerCtx("alice-uid").collection("usernames").doc("bob").set({ uid: "alice-uid" })
+  );
+});
+
 // ---------- friend requests ----------
 // Document ids are deterministic: requestDocId(fromUid, toUid) sorts the two
 // uids lexicographically and joins them with "_". "alice" < "bob", so the

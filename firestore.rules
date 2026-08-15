@@ -101,7 +101,16 @@ service cloud.firestore {
     match /usernames/{username} {
       allow read: if true;
       allow create: if isOwner(request.resource.data.uid);
-      allow update, delete: if false;
+      // Update stays forbidden: a claim's uid can never be repointed in
+      // place, so "is this name free?" is always answered by existence alone
+      // and a name can never be silently transferred out from under its
+      // owner. Renaming therefore goes create-new + delete-old, never update.
+      allow update: if false;
+      // Delete is allowed only to the uid the claim already points at — this
+      // is how a rename releases the old name so someone else can take it.
+      // Anyone else deleting it would be able to free up (and then re-claim)
+      // another user's name.
+      allow delete: if isOwner(resource.data.uid);
     }
 
     // ---------- users ----------

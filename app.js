@@ -104,13 +104,16 @@
     }
   }
 
+  const USERNAME_RE = /^[a-z0-9_]{3,20}$/i;
+  const USERNAME_HINT = "Username must be 3-20 letters, numbers, or underscores.";
+
   async function submitProfileForm(e) {
     e.preventDefault();
     const err = $("#profileError");
     const btn = $("#profileSubmit");
     const username = e.target.username.value.trim();
-    if (!/^[a-z0-9_]{3,20}$/i.test(username)) {
-      err.textContent = "Username must be 3-20 letters, numbers, or underscores.";
+    if (!USERNAME_RE.test(username)) {
+      err.textContent = USERNAME_HINT;
       err.hidden = false;
       return;
     }
@@ -130,6 +133,54 @@
     }
   }
 
+  function showChangeUsername(show) {
+    const form = $("#changeUsernameForm");
+    form.hidden = !show;
+    $("#changeUsernameBtn").hidden = show;
+    $("#changeUsernameError").hidden = true;
+    form.reset();
+    if (show) {
+      // Prefill with the current name so the field reads as "edit this"
+      // rather than a blank box, and select it so typing replaces it.
+      const user = Cloud.getCurrentUser();
+      const input = $("#f-new-username");
+      input.value = (user && user.username) || "";
+      input.focus();
+      input.select();
+    }
+  }
+
+  async function submitChangeUsername(e) {
+    e.preventDefault();
+    const err = $("#changeUsernameError");
+    const btn = $("#changeUsernameSubmit");
+    const username = e.target.username.value.trim();
+    const current = Cloud.getCurrentUser();
+    if (!USERNAME_RE.test(username)) {
+      err.textContent = USERNAME_HINT;
+      err.hidden = false;
+      return;
+    }
+    if (current && username === current.username) {
+      showChangeUsername(false);
+      return;
+    }
+    err.hidden = true;
+    btn.disabled = true;
+    btn.textContent = "Saving…";
+    try {
+      await Cloud.changeUsername(username);
+      showChangeUsername(false);
+      toast(`You're now ${username} 🌱`);
+    } catch (e2) {
+      err.textContent = e2.message;
+      err.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Save Username";
+    }
+  }
+
   function openAccountSettings() {
     $("#authError").hidden = true;
     $("#authForm").reset();
@@ -137,6 +188,7 @@
     $("#toggleAuthPassword").checked = false;
     $("#profileError").hidden = true;
     $("#profileForm").reset();
+    showChangeUsername(false);
     setAuthMode("signin");
     updateAuthUI(Cloud.getCurrentUser());
     $("#accountModal").hidden = false;
@@ -162,8 +214,8 @@
     try {
       if (mode === "signup") {
         const username = form.username.value.trim();
-        if (!/^[a-z0-9_]{3,20}$/i.test(username)) {
-          showAuthError("Username must be 3-20 letters, numbers, or underscores.");
+        if (!USERNAME_RE.test(username)) {
+          showAuthError(USERNAME_HINT);
           return;
         }
         await Cloud.signUp({ email, password, username });
@@ -1043,6 +1095,9 @@
     $("#authSignOut").onclick = signOutCloud;
     $("#profileForm").addEventListener("submit", submitProfileForm);
     $("#profileSignOut").onclick = signOutCloud;
+    $("#changeUsernameBtn").onclick = () => showChangeUsername(true);
+    $("#cancelChangeUsername").onclick = () => showChangeUsername(false);
+    $("#changeUsernameForm").addEventListener("submit", submitChangeUsername);
     $$(".auth-tab").forEach((tab) => tab.onclick = () => setAuthMode(tab.dataset.tab));
     $("#accountModal").addEventListener("click", (e) => { if (e.target.id === "accountModal") closeAccountSettings(); });
     $("#toggleAuthPassword").addEventListener("change", (e) => {

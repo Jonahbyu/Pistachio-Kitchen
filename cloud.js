@@ -122,6 +122,83 @@
     return currentUser;
   }
 
+  // Renames the signed-in user, provided the new name isn't already claimed.
+  //
+  // Deliberately NOT one atomic batch. The claim-new and release-old steps
+  // touch usernames/ docs whose rules are asymmetric (create requires the new
+  // doc point at the caller; delete requires the existing doc already point at
+  // the caller), and batching them would mean a single failure leaves the
+  // caller unable to tell which half was rejected. Sequencing them instead
+  // makes every intermediate state a safe one:
+  //
+  //   1. claim the new name  — fails cleanly if taken; nothing else changed
+  //   2. point users/{uid}   — the profile now owns both names
+  //   3. release the old name — worst case it leaks, see below
+  //
+  // If step 3 fails the user still ends up correctly renamed; the old name is
+  // just left claimed by them and stays unavailable to others. That's a
+  // strictly better failure than the reverse order, where a crash between
+  // release and claim would leave the user with NO name and their old one up
+  // for grabs. Re-running the rename to the old name would reclaim it (step 1
+  // is skipped when the claim is already the caller's).
+  async function changeUsername(newUsername) {
+    const user = auth.currentUser;
+    if (!user) throw new Error("You're not signed in.");
+    const oldUsername = currentUser && currentUser.username;
+    if (oldUsername === newUsername) return currentUser;
+
+    const claim = await db.collection("usernames").doc(newUsername).get();
+    if (claim.exists && claim.data().uid !== user.uid) {
+      throw new Error("That username is already taken.");
+    }
+    if (!claim.exists) {
+      try {
+        await db.collection("usernames").doc(newUsername).set({ uid: user.uid });
+      } catch (err) {
+        // Lost the race against another signup/rename between the get above
+        // and this write — usernames/ forbids overwrite, so the claim failed
+        // and nothing about this account has changed yet.
+        throw new Error("That username was just taken. Please choose another.");
+      }
+    }
+
+    await db.collection("users").doc(user.uid).set({ username: newUsername }, { merge: true });
+
+    if (oldUsername && oldUsername !== newUsername) {
+      try {
+        await db.collection("usernames").doc(oldUsername).delete();
+      } catch (err) {
+        // See above: a leaked old claim is cosmetic, the rename itself stuck.
+        console.error("Could not release old username:", err);
+      }
+    }
+
+    currentUser = { ...currentUser, uid: user.uid, email: user.email, username: newUsername };
+    // ownerUsername is denormalized onto every recipe so friends' recipe cards
+    // can show an author without a users/ lookup per card. Nothing keeps it in
+    // sync on its own, so a rename has to rewrite the user's own recipes or
+    // they'd keep showing the old name to everyone they share with.
+    try {
+      await backfillOwnerUsername(user.uid, newUsername);
+    } catch (err) {
+      console.error("Could not update recipe author names:", err);
+    }
+    listeners.authChange.forEach((fn) => fn(currentUser));
+    return currentUser;
+  }
+
+  // Firestore batches cap at 500 writes, so chunk rather than assuming a user
+  // has few enough recipes to fit in one commit.
+  async function backfillOwnerUsername(uid, username) {
+    const snap = await recipesCollection().where("ownerId", "==", uid).get();
+    const docs = snap.docs;
+    for (let i = 0; i < docs.length; i += 400) {
+      const batch = db.batch();
+      docs.slice(i, i + 400).forEach((d) => batch.set(d.ref, { ownerUsername: username }, { merge: true }));
+      await batch.commit();
+    }
+  }
+
   async function signOut() {
     await auth.signOut();
   }
@@ -415,6 +492,7 @@
     signUp,
     signIn,
     completeProfile,
+    changeUsername,
     signOut,
     watchMyRecipes,
     saveRecipe,

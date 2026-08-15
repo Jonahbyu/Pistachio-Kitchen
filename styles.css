@@ -68,6 +68,9 @@ body {
 .btn-primary:hover { box-shadow: var(--shadow-lg); }
 .btn-ghost { background: transparent; color: var(--pistachio-dark); border: 1px solid var(--line); }
 .btn-ghost:hover { background: var(--pistachio-mist); }
+/* A btn sized to sit inline at the end of a sentence rather than in a row of
+   its own — small enough not to outweigh the text it follows. */
+.btn-inline { font-size: 12px; padding: 4px 12px; margin-left: 6px; vertical-align: baseline; }
 .icon-btn { background: none; border: none; font-size: 18px; cursor: pointer; color: var(--ink-soft); padding: 6px; border-radius: 8px; }
 .icon-btn:hover { background: var(--pistachio-mist); color: var(--ink); }
 

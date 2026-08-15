@@ -201,8 +201,26 @@
         </div>
 
         <div id="authSignedIn" hidden>
-          <p style="margin-top:0;">Signed in as <strong id="authUsername"></strong> (<span id="authEmail"></span>)</p>
+          <p style="margin-top:0;">Signed in as <strong id="authUsername"></strong> (<span id="authEmail"></span>)
+            <button type="button" class="btn btn-ghost btn-inline" id="changeUsernameBtn">Change username</button>
+          </p>
           <p style="color:var(--ink-soft);font-size:14px;">Recipes are syncing across every device you sign into.</p>
+
+          <!-- Hidden until "Change username" is clicked, so the common case
+               (just checking who you're signed in as) stays a two-line panel. -->
+          <form id="changeUsernameForm" hidden>
+            <p class="auth-error" id="changeUsernameError" hidden></p>
+            <div class="field">
+              <label for="f-new-username">New username</label>
+              <input id="f-new-username" name="username" autocomplete="off" placeholder="pistachio_pat" required />
+            </div>
+            <p style="color:var(--ink-soft);font-size:13px;margin:0;">Friends will see the new name on your recipes. Your old name becomes available for anyone else to take.</p>
+            <div class="modal-foot">
+              <button type="button" class="btn btn-ghost" id="cancelChangeUsername">Cancel</button>
+              <button type="submit" class="btn btn-primary" id="changeUsernameSubmit">Save Username</button>
+            </div>
+          </form>
+
           <div class="modal-foot">
             <button type="button" class="btn btn-ghost" id="authSignOut">Sign Out</button>
           </div>
