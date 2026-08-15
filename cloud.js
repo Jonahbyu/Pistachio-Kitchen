@@ -78,6 +78,50 @@
     await auth.signInWithEmailAndPassword(email, password);
   }
 
+  // Repairs an account whose Auth user exists but whose users/{uid} profile
+  // doc is missing — the half-created state signUp() can leave behind when the
+  // Auth account is created but the profile batch then fails (username race,
+  // dropped connection). Runs as the affected user themselves: the usernames
+  // create rule requires the new doc's uid to be the caller, and the users
+  // create rule requires the doc id to be the caller's uid, so this needs no
+  // admin access and cannot be used to claim a profile for anyone else.
+  //
+  // Reuses a usernames/ claim that already points at this same uid, which is
+  // exactly the debris a signup that failed *after* claiming the name leaves
+  // behind — without that check the user would be permanently unable to
+  // reclaim the name they already own (usernames/ forbids update and delete).
+  async function completeProfile(username) {
+    const user = auth.currentUser;
+    if (!user) throw new Error("You're not signed in.");
+
+    const claim = await db.collection("usernames").doc(username).get();
+    if (claim.exists && claim.data().uid !== user.uid) {
+      throw new Error("That username is already taken.");
+    }
+
+    const batch = db.batch();
+    batch.set(db.collection("users").doc(user.uid), {
+      username,
+      email: user.email,
+      createdAt: Date.now(),
+    });
+    if (!claim.exists) {
+      batch.set(db.collection("usernames").doc(username), { uid: user.uid });
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      throw new Error("That username was just taken. Please choose another.");
+    }
+
+    currentUser = { uid: user.uid, email: user.email, username };
+    if (currentUser.email === MIGRATION_OWNER_EMAIL) {
+      try { await runMigrationIfNeeded(); } catch (err) { console.error("Migration failed:", err); }
+    }
+    listeners.authChange.forEach((fn) => fn(currentUser));
+    return currentUser;
+  }
+
   async function signOut() {
     await auth.signOut();
   }
@@ -370,6 +414,7 @@
     usernameTaken,
     signUp,
     signIn,
+    completeProfile,
     signOut,
     watchMyRecipes,
     saveRecipe,

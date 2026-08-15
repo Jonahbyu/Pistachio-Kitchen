@@ -535,3 +535,55 @@ test("a signed-in user who is not the designated migration owner cannot read or 
   await assertFails(notOwner.doc("migrations/householdToRecipes").get());
   await assertFails(notOwner.doc("migrations/householdToRecipes").set({ done: false }));
 });
+
+// ---------- profile recovery (Auth account with no users/ doc) ----------
+// Covers the self-service repair in Cloud.completeProfile(): a user whose
+// signup created the Auth account but never wrote users/{uid} must be able to
+// finish setup themselves, without admin access and without a new account.
+
+test("user with no profile doc can create their own profile and username claim", async () => {
+  const db = ownerCtx("alice");
+  await assertSucceeds(
+    db.collection("users").doc("alice").set({
+      username: "alice_c", email: "alice@example.com", createdAt: Date.now(),
+    })
+  );
+  await assertSucceeds(
+    db.collection("usernames").doc("alice_c").set({ uid: "alice" })
+  );
+});
+
+test("recovering user cannot claim a username already pointing at someone else", async () => {
+  await seed(async (db) => {
+    await db.collection("usernames").doc("taken").set({ uid: "bob" });
+  });
+  await assertFails(
+    ownerCtx("alice").collection("usernames").doc("taken").set({ uid: "alice" })
+  );
+});
+
+test("recovering user cannot write a profile doc under another user's uid", async () => {
+  await assertFails(
+    ownerCtx("alice").collection("users").doc("bob").set({
+      username: "impostor", email: "alice@example.com", createdAt: Date.now(),
+    })
+  );
+});
+
+test("recovering user cannot point a fresh username claim at another uid", async () => {
+  await assertFails(
+    ownerCtx("alice").collection("usernames").doc("newname").set({ uid: "bob" })
+  );
+});
+
+test("a stale username claim owned by the recovering user cannot be rewritten", async () => {
+  // usernames/ forbids update entirely, which is why completeProfile() reuses
+  // an existing self-owned claim rather than re-setting it — this test pins
+  // that constraint so the reuse branch isn't "simplified" into a blind set().
+  await seed(async (db) => {
+    await db.collection("usernames").doc("mine").set({ uid: "alice" });
+  });
+  await assertFails(
+    ownerCtx("alice").collection("usernames").doc("mine").set({ uid: "alice" })
+  );
+});

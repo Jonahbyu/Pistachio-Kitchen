@@ -58,7 +58,17 @@
         if (unsubCollections) { unsubCollections(); unsubCollections = null; }
         setSyncStatus("signed-out", "Signed out"); recipes = []; renderFilters(); renderGrid(); return;
       }
-      if (!user.username) return; // profile still loading
+      // Auth session exists but there's no users/{uid} profile doc. This is a
+      // permanent dead end, not a slow load — signUp() can create the Auth
+      // account and then fail to write the profile, leaving an account that
+      // signs in fine but can never sync. Surface it and offer the repair
+      // instead of returning silently (which stranded the user on an
+      // indefinite "Syncing..." with a "(loading...)" name and no way out).
+      if (!user.username) {
+        setSyncStatus("error", "Finish account setup");
+        openAccountSettings();
+        return;
+      }
 
       setSyncStatus("syncing", "Syncing…");
       unsubMyRecipes = Cloud.watchMyRecipes(
@@ -75,13 +85,48 @@
     });
   }
 
+  // Three states, not two: signed out, signed in with a usable profile, and
+  // signed in with a missing profile doc (needsProfile) - the last of which
+  // used to render as a signed-in user named "(loading...)" forever.
   function updateAuthUI(user) {
     const signedIn = !!user;
+    const needsProfile = signedIn && !user.username;
     $("#authSignedOut").hidden = signedIn;
-    $("#authSignedIn").hidden = !signedIn;
+    $("#authSignedIn").hidden = !signedIn || needsProfile;
+    $("#authNeedsProfile").hidden = !needsProfile;
+    if (needsProfile) {
+      $("#profileEmail").textContent = user.email;
+      return;
+    }
     if (signedIn) {
       $("#authEmail").textContent = user.email;
-      $("#authUsername").textContent = user.username || "(loading…)";
+      $("#authUsername").textContent = user.username;
+    }
+  }
+
+  async function submitProfileForm(e) {
+    e.preventDefault();
+    const err = $("#profileError");
+    const btn = $("#profileSubmit");
+    const username = e.target.username.value.trim();
+    if (!/^[a-z0-9_]{3,20}$/i.test(username)) {
+      err.textContent = "Username must be 3-20 letters, numbers, or underscores.";
+      err.hidden = false;
+      return;
+    }
+    err.hidden = true;
+    btn.disabled = true;
+    btn.textContent = "Finishing…";
+    try {
+      await Cloud.completeProfile(username);
+      closeAccountSettings();
+      toast("Account setup complete 🌱");
+    } catch (e2) {
+      err.textContent = e2.message;
+      err.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Finish Setup";
     }
   }
 
@@ -90,6 +135,8 @@
     $("#authForm").reset();
     $("#auth-password").type = "password";
     $("#toggleAuthPassword").checked = false;
+    $("#profileError").hidden = true;
+    $("#profileForm").reset();
     setAuthMode("signin");
     updateAuthUI(Cloud.getCurrentUser());
     $("#accountModal").hidden = false;
@@ -994,6 +1041,8 @@
     $("#closeAccountModal").onclick = closeAccountSettings;
     $("#authForm").addEventListener("submit", submitAuthForm);
     $("#authSignOut").onclick = signOutCloud;
+    $("#profileForm").addEventListener("submit", submitProfileForm);
+    $("#profileSignOut").onclick = signOutCloud;
     $$(".auth-tab").forEach((tab) => tab.onclick = () => setAuthMode(tab.dataset.tab));
     $("#accountModal").addEventListener("click", (e) => { if (e.target.id === "accountModal") closeAccountSettings(); });
     $("#toggleAuthPassword").addEventListener("change", (e) => {

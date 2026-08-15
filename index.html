@@ -207,6 +207,27 @@
             <button type="button" class="btn btn-ghost" id="authSignOut">Sign Out</button>
           </div>
         </div>
+
+        <!-- Shown when Auth has a session but users/{uid} is missing — a signup
+             that created the account then failed before writing the profile.
+             Lets the user finish setup on their existing account rather than
+             making a new one. -->
+        <div id="authNeedsProfile" hidden>
+          <p style="margin-top:0;">You're signed in as <strong id="profileEmail"></strong>, but your
+            account setup never finished. Pick a username to finish it — your account and password
+            stay exactly as they are.</p>
+          <p class="auth-error" id="profileError" hidden></p>
+          <form id="profileForm">
+            <div class="field">
+              <label for="f-profile-username">Username</label>
+              <input id="f-profile-username" name="username" autocomplete="off" placeholder="pistachio_pat" required />
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn btn-ghost" id="profileSignOut">Sign Out</button>
+              <button type="submit" class="btn btn-primary" id="profileSubmit">Finish Setup</button>
+            </div>
+          </form>
+        </div>
       </div>
     </div>
   </div>
