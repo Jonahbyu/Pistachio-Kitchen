@@ -1,4 +1,4 @@
-const CACHE = "pistachio-kitchen-v5";
+const CACHE = "pistachio-kitchen-v6";
 
 const APP_SHELL = [
   "./",
@@ -27,12 +27,22 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// Network-first for navigations (so updates show up promptly), cache-first for everything else.
+// Network-first for navigations AND for our own JS/CSS, cache-first for
+// static assets (icons, manifest).
+//
+// The JS/CSS exception matters: these are the files that actually change
+// between deploys, and cache-first served them from the old cache until CACHE
+// was renamed. A deploy that bumped index.html but not the cache name shipped
+// new markup running against stale JS -- which is exactly how the account
+// recovery panel reached a user as invisible dead markup. Falling back to
+// cache on network failure keeps the app usable offline.
+const NETWORK_FIRST = /\.(?:js|css)$/;
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
 
-  if (request.mode === "navigate") {
+  if (request.mode === "navigate" || NETWORK_FIRST.test(new URL(request.url).pathname)) {
     event.respondWith(
       fetch(request)
         .then((response) => {
@@ -40,7 +50,8 @@ self.addEventListener("fetch", (event) => {
           caches.open(CACHE).then((cache) => cache.put(request, copy));
           return response;
         })
-        .catch(() => caches.match(request).then((cached) => cached || caches.match("./index.html")))
+        .catch(() => caches.match(request).then((cached) =>
+          cached || (request.mode === "navigate" ? caches.match("./index.html") : undefined)))
     );
     return;
   }
