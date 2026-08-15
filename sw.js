@@ -1,4 +1,4 @@
-const CACHE = "pistachio-kitchen-v6";
+const CACHE = "pistachio-kitchen-v7";
 
 const APP_SHELL = [
   "./",

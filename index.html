@@ -311,8 +311,22 @@
   <script src="app.js"></script>
   <script>
     if ("serviceWorker" in navigator) {
+      // A new worker calls skipWaiting() and activates immediately, but THIS
+      // already-loaded page keeps talking to the old controller until every
+      // tab is closed at once -- so a user can sit on stale cached JS
+      // indefinitely while believing they refreshed. controllerchange fires
+      // the moment the new worker takes over; reload once (guarded, since a
+      // reload loop here would brick the app) to pick up the fresh assets.
+      let reloading = false;
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (reloading) return;
+        reloading = true;
+        window.location.reload();
+      });
       window.addEventListener("load", () => {
-        navigator.serviceWorker.register("sw.js").catch((err) => {
+        navigator.serviceWorker.register("sw.js").then((reg) => {
+          reg.update();
+        }).catch((err) => {
           console.warn("Service worker registration failed:", err);
         });
       });
