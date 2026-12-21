@@ -6,3 +6,6 @@ ui-debug.log
 
 # Family cookbook import file — keep off the public Pages site
 madeleine-cookbook-import.json
+
+# Corrections checked against the family cookbook document, same reason
+madeleine-corrections.json

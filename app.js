@@ -7,7 +7,12 @@
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
   // ---------- State ----------
-  let recipes = load();
+  // With an account, recipes live in Firestore (which keeps its own offline
+  // copy) and localStorage is left alone. Without one, localStorage is the
+  // store. Until sign-in is confirmed, trust the last known answer.
+  let cloudMode = !!(window.Cloud && Cloud.ready() && Cloud.rememberedUser());
+  let recipesLoaded = !cloudMode;
+  let recipes = cloudMode ? [] : load();
   let activeTag = "All";
   let searchTerm = "";
   let editingId = null;
@@ -18,10 +23,13 @@
   function load() {
     try {
       const raw = localStorage.getItem(STORE_KEY);
-      return raw ? JSON.parse(raw) : [];
+      // Older versions also copied account recipes here; those have an owner
+      // and belong to the account, not to this device.
+      return raw ? JSON.parse(raw).filter((r) => !r.ownerId) : [];
     } catch { return []; }
   }
   function save() {
+    if (cloudMode) return;
     localStorage.setItem(STORE_KEY, JSON.stringify(recipes));
   }
   function uid() {
@@ -30,6 +38,42 @@
 
   // ---------- Cloud sync (via cloud.js) ----------
   let unsubMyRecipes = null;
+  let syncMeta = null; // { fromCache, pending } from the last recipe snapshot
+
+  // Firestore keeps a write made offline and sends it later, but its promise
+  // only resolves once the server has it. Waiting on that would freeze the
+  // editor in a kitchen with no signal, so stop waiting after a few seconds.
+  // Resolves "saved" or "queued"; rejects if the server refuses in time.
+  async function settle(write) {
+    let moved = false;
+    write.catch((err) => {
+      if (!moved) return;
+      console.error(err);
+      toast("A change couldn't be synced. Please check that recipe.");
+    });
+    if (!navigator.onLine) { moved = true; return "queued"; }
+    const result = await Promise.race([
+      write.then(() => "saved"),
+      new Promise((resolve) => setTimeout(() => resolve("queued"), 4000)),
+    ]);
+    moved = result === "queued";
+    return result;
+  }
+
+  // Friends, collections and share links need the server to answer.
+  function needsConnection() {
+    if (navigator.onLine) return false;
+    toast("You're offline. Try this again when you're connected.");
+    return true;
+  }
+
+  function refreshSyncStatus() {
+    if (!cloudMode || !syncMeta) return;
+    if (!navigator.onLine) setSyncStatus("offline", syncMeta.pending ? "Offline, will sync later" : "Offline");
+    else if (syncMeta.pending) setSyncStatus("syncing", "Saving…");
+    else if (syncMeta.fromCache) setSyncStatus("syncing", "Syncing…");
+    else setSyncStatus("synced", "Synced");
+  }
 
   function setSyncStatus(state, label) {
     const el = $("#syncStatus");
@@ -37,8 +81,10 @@
     if (!state) { el.hidden = true; return; }
     el.hidden = false;
     el.dataset.state = state;
-    const icons = { syncing: "🔄", synced: "☁️", error: "⚠️", "signed-out": "🔒" };
-    el.textContent = `${icons[state] || ""} ${label}`;
+    const icons = { syncing: "🔄", synced: "☁️", error: "⚠️", offline: "📴", "signed-out": "🔒" };
+    el.innerHTML = `<span aria-hidden="true">${icons[state] || ""}</span> <span class="sync-label">${esc(label)}</span>`;
+    el.title = label;
+    el.setAttribute("aria-label", label);
   }
 
   function cloudInit() {
@@ -47,6 +93,8 @@
     Cloud.onAuthChange((user) => {
       updateAuthUI(user);
       if (unsubMyRecipes) { unsubMyRecipes(); unsubMyRecipes = null; }
+      syncMeta = null;
+      updateStorageUI(!!user);
       if (!user) {
         // Also tear down the friends/requests/collections listeners on
         // sign-out — otherwise they keep streaming Firestore updates for
@@ -56,7 +104,33 @@
         if (unsubFriends) { unsubFriends(); unsubFriends = null; }
         if (unsubRequests) { unsubRequests(); unsubRequests = null; }
         if (unsubCollections) { unsubCollections(); unsubCollections = null; }
-        setSyncStatus("signed-out", "Signed out"); recipes = []; renderFilters(); renderGrid(); return;
+        cloudMode = false;
+        recipes = load();
+        recipesLoaded = true;
+        setSyncStatus("signed-out", "Sign in");
+        // Leave an account recipe on sign-out, but not one kept on this device.
+        if (!viewingId || !recipes.some((r) => r.id === viewingId)) goHome();
+        openLinkedRecipe();
+        return;
+      }
+      if (!cloudMode) {
+        // Coming from the signed-out view: this device's own recipes step aside
+        // (still stored) while the account's are fetched.
+        cloudMode = true;
+        recipes = [];
+        recipesLoaded = false;
+        if (viewingId) goHome();
+        renderFilters();
+        renderGrid();
+      }
+      if (user.unreachable) {
+        // No connection and nothing remembered: cloud.js retries by itself.
+        recipes = [];
+        recipesLoaded = false;
+        setSyncStatus("offline", "Offline");
+        renderFilters();
+        renderGrid();
+        return;
       }
       // Auth session exists but there's no users/{uid} profile doc. This is a
       // permanent dead end, not a slow load — signUp() can create the Auth
@@ -65,6 +139,10 @@
       // instead of returning silently (which stranded the user on an
       // indefinite "Syncing..." with a "(loading...)" name and no way out).
       if (!user.username) {
+        recipes = [];
+        recipesLoaded = true;
+        renderFilters();
+        renderGrid();
         setSyncStatus("error", "Finish account setup");
         openAccountSettings();
         return;
@@ -72,17 +150,51 @@
 
       setSyncStatus("syncing", "Syncing…");
       unsubMyRecipes = Cloud.watchMyRecipes(
-        (myRecipes) => {
-          recipes = myRecipes;
-          renderFilters();
-          renderGrid();
-          setSyncStatus("synced", "Synced");
+        (myRecipes, meta) => {
+          syncMeta = meta;
+          refreshSyncStatus();
+          // An empty offline copy says nothing about what the account holds.
+          if (!myRecipes.length && meta.fromCache && !recipesLoaded) { renderGrid(); return; }
+          recipesLoaded = true;
+          updateRecipes(myRecipes);
+          if (myRecipes.length && window.PWA) PWA.keepStorage();
         },
         (err) => { console.error(err); setSyncStatus("error", "Sync error"); }
       );
       initFriendsUI();
       initCollectionsUI();
     });
+  }
+
+  // Newest first; recipes with no date (older imports) follow, by name.
+  function byNewest(a, b) {
+    return (Number(b.created) || 0) - (Number(a.created) || 0) ||
+      String(a.title).localeCompare(String(b.title));
+  }
+
+  // Snapshots also arrive when only the sync state changed, so redraw the open
+  // recipe only when it is really different: no lost place while cooking.
+  function updateRecipes(next) {
+    const before = viewingId && JSON.stringify(recipes.find((r) => r.id === viewingId));
+    recipes = next.sort(byNewest);
+    if (viewingId) {
+      const now = recipes.find((r) => r.id === viewingId);
+      if (!now) goHome();
+      else if (JSON.stringify(now) !== before) renderRecipeView({ keepScroll: true });
+    } else if (!$("#gridView").hidden) {
+      renderFilters();
+      renderGrid();
+    }
+    openLinkedRecipe();
+  }
+
+  function updateStorageUI(signedIn) {
+    // This only ever cleared the device, so with an account it looked like it
+    // deleted everything and then everything came back.
+    $('[data-action="clearAll"]').hidden = signedIn;
+    $("#storageNote").textContent = signedIn
+      ? "Your recipes are saved to your account and on this device."
+      : "Your recipes are saved right here in your browser.";
   }
 
   // Three states, not two: signed out, signed in with a usable profile, and
@@ -191,10 +303,10 @@
     showChangeUsername(false);
     setAuthMode("signin");
     updateAuthUI(Cloud.getCurrentUser());
-    $("#accountModal").hidden = false;
+    openModal("accountModal", closeAccountSettings);
   }
   function closeAccountSettings() {
-    $("#accountModal").hidden = true;
+    closeModal("accountModal");
   }
 
   function setAuthMode(mode) {
@@ -241,7 +353,7 @@
   }
 
   // ---------- Helpers ----------
-  const esc = (s = "") => s.replace(/[&<>"']/g, c =>
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const lines = (s = "") => s.split("\n").map(l => l.trim()).filter(Boolean);
 
@@ -251,6 +363,80 @@
     t.hidden = false;
     clearTimeout(toast._t);
     toast._t = setTimeout(() => (t.hidden = true), 2600);
+  }
+
+  // ---------- Modals ----------
+  // Android's Back button closes the open modal instead of the app, where the
+  // browser supports it (CloseWatcher). It also covers Esc there.
+  const openModals = new Map(); // id -> { close, watcher }
+
+  function openModal(id, close) {
+    $(`#${id}`).hidden = false;
+    if (openModals.has(id)) return;
+    const entry = { close, watcher: null };
+    openModals.set(id, entry);
+    if (!window.CloseWatcher) return;
+    const watch = () => {
+      entry.watcher = new CloseWatcher();
+      entry.watcher.onclose = () => {
+        entry.watcher = null;
+        close();
+        if (openModals.get(id) === entry) watch(); // the user chose to stay
+      };
+    };
+    watch();
+  }
+
+  function closeModal(id) {
+    const el = $(`#${id}`);
+    if (el) el.hidden = true;
+    const entry = openModals.get(id);
+    openModals.delete(id);
+    if (entry && entry.watcher) {
+      entry.watcher.onclose = null;
+      entry.watcher.destroy();
+    }
+  }
+
+  // ---------- Navigation ----------
+  // Each recipe or friend page is a browser history entry, so the phone's
+  // Back button and swipe go back a page instead of leaving the app.
+  let homeScroll = 0;
+  let goingHome = false; // a jump back to the grid is already under way
+  let sharedMode = false;
+  const homeUrl = () => location.pathname + location.search;
+
+  function pushView(state, hash = "") {
+    const current = history.state || {};
+    if (!$("#gridView").hidden) homeScroll = window.scrollY;
+    if (current.view === state.view && current.id === state.id && current.uid === state.uid) return;
+    history.pushState({ ...state, depth: (current.depth || 0) + 1 }, "", homeUrl() + hash);
+  }
+
+  window.addEventListener("popstate", (e) => {
+    goingHome = false;
+    if (sharedMode) return;
+    const state = e.state || {};
+    if (state.view === "recipe" && recipes.some((r) => r.id === state.id)) {
+      viewingId = state.id;
+      viewMode = "card";
+      renderRecipeView();
+    } else if (state.view === "friend") {
+      renderFriendProfile(state.uid, state.username);
+    } else {
+      renderHome();
+    }
+  });
+
+  // A reload, or the app being restored by the phone, lands on #recipe=<id>
+  // before the recipes have arrived. Open it once they do.
+  let linkedRecipe = (location.hash.match(/^#recipe=(.+)$/) || [])[1];
+  function openLinkedRecipe() {
+    if (!linkedRecipe || !recipesLoaded) return;
+    const id = decodeURIComponent(linkedRecipe);
+    linkedRecipe = null;
+    history.replaceState(null, "", homeUrl());
+    if (recipes.some((r) => r.id === id)) showRecipe(id);
   }
 
   // ---------- Rendering: grid ----------
@@ -267,7 +453,7 @@
       `<button class="chip ${t === activeTag ? "active" : ""}" data-tag="${esc(t)}">${esc(t)}</button>`
     ).join("");
     // hide filter bar entirely if there are no custom tags
-    $("#filterbar").style.display = allTags().length ? "" : "none";
+    $("#filterbar").style.display = allTags().length && !$("#gridView").hidden ? "" : "none";
   }
 
   function filtered() {
@@ -277,7 +463,7 @@
       if (!tagOk) return false;
       if (!term) return true;
       const hay = [r.title, r.description, (r.tags || []).join(" "),
-        (r.ingredients || []).join(" ")].join(" ").toLowerCase();
+        (r.ingredients || []).join(" "), r.source].join(" ").toLowerCase();
       return hay.includes(term);
     });
   }
@@ -296,15 +482,24 @@
     if (!recipes.length) {
       grid.innerHTML = "";
       empty.hidden = false;
+      if (!recipesLoaded) {
+        empty.innerHTML = navigator.onLine
+          ? `<div class="emoji">🌿</div><h2>Getting your recipes…</h2>`
+          : `<div class="emoji">📴</div><h2>You're offline</h2>
+             <p>Your recipes will show up here once you're connected. After that they work offline too.</p>`;
+        return;
+      }
+      const canSignIn = !cloudMode && window.Cloud && Cloud.ready();
       empty.innerHTML = `
         <div class="emoji">🌱</div>
         <h2>Your cookbook is empty</h2>
-        <p>Add your first recipe, or start with a few samples to see how it looks.</p>
+        <p>${canSignIn ? "Sign in to see your recipes, or add one on this device." : "Add your first recipe to get started."}</p>
         <div class="actions">
-          <button class="btn btn-primary" onclick="document.getElementById('addRecipeBtn').click()">+ Add your first recipe</button>
-          <button class="btn btn-ghost" id="emptyLoadSamples">🌱 Load sample recipes</button>
+          ${canSignIn ? `<button class="btn btn-primary" id="emptySignIn">Sign in</button>` : ""}
+          <button class="btn ${canSignIn ? "btn-ghost" : "btn-primary"}" id="emptyAdd">+ Add a recipe</button>
         </div>`;
-      $("#emptyLoadSamples").onclick = loadSamples;
+      $("#emptyAdd").onclick = () => openEditor();
+      if (canSignIn) $("#emptySignIn").onclick = openAccountSettings;
       return;
     }
 
@@ -322,9 +517,9 @@
 
     empty.hidden = true;
     grid.innerHTML = list.map(r => `
-      <article class="card" data-id="${r.id}">
-        <div class="card-photo">
-          ${r.image ? `<img src="${r.image}" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}
+      <article class="card" data-id="${esc(r.id)}" tabindex="0" role="button" aria-label="${esc(r.title)}">
+        <div class="card-photo${r.image ? "" : " no-photo"}">
+          ${r.image ? `<img src="${esc(r.image)}" loading="lazy" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}
         </div>
         <div class="card-body">
           <h3 class="card-title">${esc(r.title)}</h3>
@@ -344,12 +539,20 @@
 
   // ---------- Rendering: single recipe ----------
   function showRecipe(id) {
+    pushView({ view: "recipe", id }, `#recipe=${encodeURIComponent(id)}`);
     viewingId = id;
     viewMode = "card";
     renderRecipeView();
   }
 
-  function renderRecipeView() {
+  function showPage() {
+    $("#gridView").hidden = true;
+    $("#filterbar").style.display = "none";
+    $("#recipeView").hidden = false;
+    document.body.classList.add("reading");
+  }
+
+  function renderRecipeView({ keepScroll = false } = {}) {
     const r = recipes.find(x => x.id === viewingId);
     if (!r) return;
     const view = $("#recipeView");
@@ -365,10 +568,10 @@
 
     $("#recipeBody").innerHTML = viewMode === "index" ? recipeIndexCardHtml(r) : recipeCardHtml(r);
 
-    $("#gridView").hidden = true;
-    $("#filterbar").style.display = "none";
-    view.hidden = false;
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    showPage();
+    if (!keepScroll) window.scrollTo({ top: 0, behavior: "instant" });
+    if (viewMode === "card") bindCooking(r.id);
+    else setCooking(false);
 
     $("#backBtn").onclick = goHome;
     $$("#viewSwitch button").forEach(b => b.onclick = () => {
@@ -388,23 +591,96 @@
     if (addToCollectionBtn) addToCollectionBtn.onclick = () => openAddToCollection(r.id);
   }
 
+  // ---------- Cooking ----------
+  // Tapping an ingredient or step ticks it off. Ticks are kept for the last
+  // recipe cooked, so they survive the phone closing the app mid-recipe.
+  const TICKS_KEY = "pistachio-kitchen-ticks";
+  const TICKS_LAST_MS = 12 * 60 * 60 * 1000;
+
+  function loadTicks(id) {
+    try {
+      const t = JSON.parse(localStorage.getItem(TICKS_KEY));
+      return new Set(t && t.id === id && Date.now() - t.at < TICKS_LAST_MS ? t.done : []);
+    } catch { return new Set(); }
+  }
+  function saveTicks(id, done) {
+    try {
+      localStorage.setItem(TICKS_KEY, JSON.stringify({ id, at: Date.now(), done: [...done] }));
+    } catch { /* not worth interrupting cooking */ }
+  }
+
+  function bindCooking(id) {
+    const done = loadTicks(id);
+    const reset = $("#resetTicks");
+    const items = $$("#recipeBody .tickable");
+    const draw = () => {
+      items.forEach((li) => li.setAttribute("aria-checked", String(done.has(li.dataset.tick))));
+      reset.hidden = !done.size;
+    };
+    items.forEach((li) => {
+      const toggle = () => {
+        const key = li.dataset.tick;
+        if (!done.delete(key)) done.add(key);
+        saveTicks(id, done);
+        draw();
+      };
+      li.addEventListener("click", toggle);
+      li.addEventListener("keydown", (e) => {
+        if (e.key === " " || e.key === "Enter") { e.preventDefault(); toggle(); }
+      });
+    });
+    reset.onclick = () => { done.clear(); saveTicks(id, done); draw(); };
+    draw();
+    $("#cookBtn").onclick = () => setCooking(!document.body.classList.contains("cooking"));
+    setCooking(document.body.classList.contains("cooking"));
+  }
+
+  // Cook mode: bigger text, nothing but the recipe, and the screen stays on.
+  let wakeLock = null;
+  async function keepScreenOn() {
+    if (!("wakeLock" in navigator) || wakeLock) return;
+    try {
+      const lock = await navigator.wakeLock.request("screen");
+      if (wakeLock || !document.body.classList.contains("cooking")) { lock.release(); return; }
+      wakeLock = lock;
+      lock.addEventListener("release", () => { if (wakeLock === lock) wakeLock = null; });
+    } catch { /* low battery or unsupported: cook mode still works */ }
+  }
+  function setCooking(on) {
+    document.body.classList.toggle("cooking", on);
+    const btn = $("#cookBtn");
+    if (btn) {
+      btn.textContent = on ? "✓ Done cooking" : "👩‍🍳 Cook mode";
+      btn.setAttribute("aria-pressed", String(on));
+    }
+    if (on) keepScreenOn();
+    else if (wakeLock) { wakeLock.release(); wakeLock = null; }
+  }
+  // The phone drops the lock whenever the app is in the background.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && document.body.classList.contains("cooking")) keepScreenOn();
+  });
+
   function recipeCardHtml(r) {
+    const tick = (key, text) =>
+      `<li class="tickable" data-tick="${key}" role="checkbox" aria-checked="false" tabindex="0"><span>${esc(text)}</span></li>`;
     return `
       <div class="recipe-top">
-        <div class="recipe-hero">
-          ${r.image ? `<img src="${r.image}" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}
+        <div class="recipe-hero${r.image ? "" : " no-photo"}">
+          ${r.image ? `<img src="${esc(r.image)}" loading="lazy" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}
         </div>
         <div class="recipe-headline">
           ${(r.tags || []).length ? `<div class="card-tags" style="margin-bottom:12px">${r.tags.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
           <h1>${esc(r.title)}${r.source ? ` <span style="font-size:16px;font-weight:400;color:var(--ink-soft)">(${esc(r.source)})</span>` : ""}</h1>
           ${r.description ? `<p class="desc">${esc(r.description)}</p>` : ""}
-          <div class="recipe-stats">
+          ${r.prepTime || r.cookTime || r.servings ? `<div class="recipe-stats">
             ${r.prepTime ? `<div class="stat"><div class="label">Prep</div><div class="value">${esc(r.prepTime)}</div></div>` : ""}
             ${r.cookTime ? `<div class="stat"><div class="label">Cook</div><div class="value">${esc(r.cookTime)}</div></div>` : ""}
             ${r.servings ? `<div class="stat"><div class="label">Serves</div><div class="value">${esc(r.servings)}</div></div>` : ""}
-          </div>
+          </div>` : ""}
           <div class="recipe-actions">
-            <button class="btn btn-primary" id="printBtn">🖨️ Print</button>
+            <button class="btn btn-primary" id="cookBtn" aria-pressed="false">👩‍🍳 Cook mode</button>
+            <button class="btn btn-ghost" id="printBtn">🖨️ Print</button>
             <button class="btn btn-ghost" id="shareBtn">🔗 Share</button>
             <button class="btn btn-ghost" id="addToCollectionBtn">📁 Add to Collection</button>
             <button class="btn btn-ghost" id="editBtn">✏️ Edit</button>
@@ -416,13 +692,14 @@
         <div>
           <h3>Ingredients</h3>
           <ul class="ingredients-list">
-            ${(r.ingredients || []).map(i => `<li>${esc(i)}</li>`).join("") || "<li>No ingredients listed</li>"}
+            ${(r.ingredients || []).map((x, n) => /:$/.test(x) ? `<li class="ingredient-heading">${esc(x)}</li>` : tick(`i${n}`, x)).join("") || "<li>No ingredients listed</li>"}
           </ul>
+          <button class="btn btn-ghost btn-inline" id="resetTicks" hidden>Clear ticks</button>
         </div>
         <div>
           <h3>Steps</h3>
           <ol class="steps-list">
-            ${(r.steps || []).map(s => `<li>${esc(s)}</li>`).join("") || "<li>No steps listed</li>"}
+            ${(r.steps || []).map((x, n) => tick(`s${n}`, x)).join("") || "<li>No steps listed</li>"}
           </ol>
         </div>
       </div>
@@ -438,7 +715,7 @@
           <h1 class="ic-title">${esc(r.title)}</h1>
           ${r.source ? `<span class="ic-source">(${esc(r.source)})</span>` : ""}
         </div>
-        ${r.image ? `<div class="ic-photo"><img src="${r.image}" alt="${esc(r.title)}" /></div>` : ""}
+        ${r.image ? `<div class="ic-photo"><img src="${esc(r.image)}" loading="lazy" alt="${esc(r.title)}" /></div>` : ""}
         <div class="ic-cols">
           <div class="ic-ingredients">
             <h3>Ingredients:</h3>
@@ -463,20 +740,28 @@
     `;
   }
 
-  function goHome() {
+  function renderHome() {
     viewingId = null;
+    setCooking(false);
     $("#recipeView").hidden = true;
     $("#gridView").hidden = false;
+    document.body.classList.remove("reading");
     renderFilters();
     renderGrid();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({ top: homeScroll, behavior: "instant" });
+  }
+
+  function goHome() {
+    const depth = (history.state || {}).depth || 0;
+    renderHome();
+    if (depth && !goingHome) { goingHome = true; history.go(-depth); }
   }
 
   // ---------- Share ----------
   async function shareRecipe(r) {
     const text = recipeToText(r);
     if (navigator.share) {
-      try { await navigator.share({ title: r.title, text }); return; } catch { /* cancelled */ }
+      try { await navigator.share({ title: r.title, text }); return; } catch (err) { if (err.name === "AbortError") return; }
     }
     try {
       await navigator.clipboard.writeText(text);
@@ -529,14 +814,31 @@
       $("#editorTitle").textContent = "Add a Recipe";
       form.visibility.value = "private";
     }
-    $("#editorModal").hidden = false;
-    setTimeout(() => form.title.focus(), 50);
+    $("#removeImage").hidden = !form.dataset.image;
+    openModal("editorModal", closeEditor);
+    savedForm = formState();
+    if (!id) setTimeout(() => form.title.focus(), 50);
   }
 
+  // What the form held when it was opened, to notice unsaved typing.
+  let savedForm = null;
+  function formState() {
+    const form = $("#recipeForm");
+    const fields = [...new FormData(form)].filter(([name]) => name !== "image");
+    return JSON.stringify([...fields, ["photo", form.dataset.image || ""]]);
+  }
+  const hasUnsavedRecipe = () => savedForm !== null && !!$("#recipeForm") && savedForm !== formState();
+
   function closeEditor() {
-    $("#editorModal").hidden = true;
+    if (hasUnsavedRecipe() && !confirm("Discard what you've typed?")) return;
+    finishEditor();
+  }
+  function finishEditor() {
+    savedForm = null;
+    closeModal("editorModal");
     editingId = null;
   }
+  window.addEventListener("beforeunload", (e) => { if (hasUnsavedRecipe()) e.preventDefault(); });
 
   function handleImage(e) {
     const file = e.target.files[0];
@@ -555,14 +857,26 @@
         const canvas = document.createElement("canvas");
         canvas.width = width; canvas.height = height;
         canvas.getContext("2d").drawImage(img, 0, 0, width, height);
-        const data = canvas.toDataURL("image/jpeg", 0.82);
-        $("#recipeForm").dataset.image = data;
-        $("#imagePreviewImg").src = data;
-        $("#imagePreview").hidden = false;
+        // A whole recipe, photo included, must fit Firestore's 1 MB limit.
+        let data;
+        for (const quality of [0.82, 0.7, 0.55, 0.4]) {
+          data = canvas.toDataURL("image/jpeg", quality);
+          if (data.length < 700000) break;
+        }
+        setPhoto(data);
       };
+      img.onerror = () => toast("That photo couldn't be opened. Try a JPG or PNG.");
       img.src = reader.result;
     };
     reader.readAsDataURL(file);
+  }
+
+  function setPhoto(data) {
+    if (data) $("#recipeForm").dataset.image = data;
+    else { delete $("#recipeForm").dataset.image; $("#f-image").value = ""; }
+    $("#imagePreviewImg").src = data || "";
+    $("#imagePreview").hidden = !data;
+    $("#removeImage").hidden = !data;
   }
 
   async function submitForm(e) {
@@ -584,40 +898,50 @@
     };
     if (!data.title) { toast("Please add a recipe name"); return; }
 
+    const isNew = !editingId;
+    const id = editingId || uid();
+    const button = $("#saveRecipe");
+    button.disabled = true;
     try {
-      if (editingId) {
-        const idx = recipes.findIndex(x => x.id === editingId);
-        recipes[idx] = { ...recipes[idx], ...data };
-        save();
-        if (window.Cloud && Cloud.getCurrentUser()) await Cloud.saveRecipe({ id: editingId, ...data });
-        closeEditor();
-        renderFilters();
-        showRecipe(editingId);
-        toast("Recipe updated ✅");
+      let result = "saved";
+      if (cloudMode) {
+        // The recipe list updates itself from the account's own listener.
+        if (!(Cloud.getCurrentUser() || {}).username) throw new Error("Not signed in yet");
+        result = await settle(Cloud.saveRecipe(isNew ? { id, ...data, created: Date.now() } : { id, ...data }));
       } else {
-        const id = uid();
-        const created = Date.now();
-        recipes.unshift({ id, ...data, created });
+        recipes = isNew
+          ? [{ id, ...data, created: Date.now() }, ...recipes]
+          : recipes.map((r) => (r.id === id ? { ...r, ...data } : r));
         save();
-        if (window.Cloud && Cloud.getCurrentUser()) await Cloud.saveRecipe({ id, ...data, created });
-        closeEditor();
-        goHome();
-        toast("Recipe saved 🌿");
       }
+      finishEditor();
+      if (isNew) { homeScroll = 0; goHome(); }
+      else showRecipe(id);
+      toast(result === "queued" ? "Saved on this device. It will sync when you're connected."
+        : isNew ? "Recipe saved 🌿" : "Recipe updated ✅");
     } catch (err) {
-      toast("Couldn't save — storage is full, or a cloud error occurred.");
       console.error(err);
+      if (!cloudMode) recipes = load(); // drop what could not be stored
+      toast(cloudMode ? "Couldn't save. Your typing is still here, so please try again."
+        : "Couldn't save. This device's storage is full.");
+    } finally {
+      button.disabled = false;
     }
   }
 
   async function deleteRecipe(id) {
     const r = recipes.find(x => x.id === id);
     if (!confirm(`Delete “${r.title}”? This can't be undone.`)) return;
-    recipes = recipes.filter(x => x.id !== id);
-    save();
-    if (window.Cloud && Cloud.getCurrentUser()) await Cloud.deleteRecipeDoc(id);
-    goHome();
-    toast("Recipe deleted");
+    try {
+      if (cloudMode) await settle(Cloud.deleteRecipeDoc(id));
+      recipes = recipes.filter(x => x.id !== id);
+      save();
+      goHome();
+      toast("Recipe deleted");
+    } catch (err) {
+      console.error(err);
+      toast("Couldn't delete the recipe. Please try again.");
+    }
   }
 
   // ---------- Export / Import ----------
@@ -637,59 +961,104 @@
     toast("Backup downloaded 💾");
   }
 
-  function importAll(e) {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const data = JSON.parse(reader.result);
-        if (!Array.isArray(data)) throw new Error("bad format");
-        const merge = recipes.length &&
-          confirm("Merge with your current recipes?\n\nOK = merge / add\nCancel = replace everything");
-        if (merge) {
-          const ids = new Set(recipes.map(r => r.id));
-          data.forEach(r => { if (!r.id || ids.has(r.id)) r.id = uid(); recipes.push(r); });
-        } else {
-          recipes = data.map(r => ({ id: r.id || uid(), ...r }));
-        }
-        save();
-        goHome();
+  // Account bookkeeping that must not travel with a backup.
+  function withoutAccountFields({ ownerId, ownerUsername, sharedViaCount, collectionIds, ...recipe }) {
+    return recipe;
+  }
+  const sameRecipe = (r) => JSON.stringify([r.title, r.ingredients || [], r.steps || []]);
 
-        // When signed in, the recipe list is driven by the Firestore
-        // listener — a localStorage-only import would be wiped by the next
-        // snapshot. Write each imported recipe to the cloud so it actually
-        // lands in this user's account. The import file's own ids are not
-        // reused as document ids: saveRecipe() lets Firestore assign them,
-        // matching how the editor creates recipes.
-        if (window.Cloud && Cloud.getCurrentUser()) {
-          let done = 0;
-          setSyncStatus("syncing", `Uploading 0/${data.length}…`);
-          try {
-            for (const r of data) {
-              const { id, ...fields } = r;
-              await Cloud.saveRecipe(fields);
-              setSyncStatus("syncing", `Uploading ${++done}/${data.length}…`);
-            }
-            setSyncStatus("synced", "Synced");
-          } catch (err) {
-            // Distinct from the parse failure below: the file was fine, the
-            // upload stopped partway. Say how far it got so the run can be
-            // resumed rather than silently blaming the file.
-            console.error(err);
-            setSyncStatus("error", "Sync error");
-            toast(`Uploaded ${done} of ${data.length} — check your connection and try again`);
-            return;
-          }
-        }
-        toast(`Imported ${data.length} recipe${data.length === 1 ? "" : "s"} ✅`);
-      } catch (err) {
-        console.error(err);
-        toast("That file didn't look like a cookbook backup");
+  async function importAll(e) {
+    const input = e.target;
+    const file = input.files[0];
+    if (!file) return;
+    let data;
+    try {
+      data = JSON.parse(await file.text());
+      if (!Array.isArray(data) && (data || {}).type !== "pistachio-corrections") throw new Error("bad format");
+    } catch (err) {
+      console.error(err);
+      toast("That file didn't look like a cookbook backup");
+      return;
+    } finally {
+      input.value = "";
+    }
+    if (!recipesLoaded) { toast("Your recipes are still loading. Try again in a moment."); return; }
+    try {
+      if (Array.isArray(data)) await importRecipes(data.map(withoutAccountFields));
+      else await applyCorrections(data);
+    } catch (err) {
+      console.error(err);
+      toast("The import stopped partway. Check your connection and run it again.");
+    }
+    refreshSyncStatus();
+  }
+
+  async function importRecipes(incoming) {
+    let replace = false;
+    if (!cloudMode && recipes.length) {
+      replace = !confirm("Merge with your current recipes?\n\nOK = merge / add\nCancel = replace everything");
+      if (replace && !confirm("Replace every recipe on this device with the ones in this file?")) return;
+    }
+    // Skipping exact copies makes it safe to run a stopped import again.
+    const have = new Set(replace ? [] : recipes.map(sameRecipe));
+    const fresh = incoming.filter((r) => !have.has(sameRecipe(r)));
+
+    if (cloudMode) {
+      let n = 0;
+      for (const { id, ...fields } of fresh) {
+        setSyncStatus("syncing", `Adding ${++n}/${fresh.length}…`);
+        await settle(Cloud.saveRecipe(fields));
       }
-    };
-    reader.readAsText(file);
-    e.target.value = "";
+    } else {
+      const ids = new Set(replace ? [] : recipes.map((r) => r.id));
+      const added = fresh.map((r) => (!r.id || ids.has(r.id) ? { ...r, id: uid() } : r));
+      recipes = replace ? added : [...recipes, ...added];
+      save();
+      goHome();
+    }
+    const skipped = incoming.length - fresh.length;
+    toast(`Added ${fresh.length} recipe${fresh.length === 1 ? "" : "s"}` +
+      (skipped ? `, skipped ${skipped} you already have` : " ✅"));
+  }
+
+  // A corrections file edits recipes in place. Each change names the value it
+  // expects to find, so anything edited by hand since is left alone.
+  async function applyCorrections({ remove = [], changes = [] }) {
+    const same = (a, b) => JSON.stringify(a ?? "") === JSON.stringify(b ?? "");
+    const renamed = new Map(changes.filter((c) => c.field === "title").map((c) => [c.from, c.to]));
+    const edits = new Map();
+    let skipped = 0;
+    changes.forEach((c) => {
+      const named = recipes.filter((r) => r.title === c.title || r.title === renamed.get(c.title));
+      const matches = named.filter((r) => same(r[c.field], c.from));
+      if (!matches.length && !named.some((r) => same(r[c.field], c.to))) skipped++;
+      matches.forEach((r) => edits.set(r.id, { ...edits.get(r.id), [c.field]: c.to }));
+    });
+    // onlyIfDuplicate: a sample that shares its name with a real recipe goes
+    // only when the real one is there to keep.
+    const matchesSample = (x, r) => x.title === r.title && same(x.steps, r.steps);
+    const removals = recipes.filter((r) => remove.some((x) => matchesSample(x, r) &&
+      (!x.onlyIfDuplicate || recipes.some((o) => o.title === x.title && !matchesSample(x, o)))));
+    if (!edits.size && !removals.length) {
+      toast(skipped ? `Nothing changed: ${skipped} no longer match` : "Everything is already up to date ✅");
+      return;
+    }
+    const names = removals.map((r) => `• ${r.title}` +
+      (remove.some((x) => x.onlyIfDuplicate && x.title === r.title) ? " (the sample copy, not yours)" : "")).join("\n");
+    if (!confirm(`Correct ${edits.size} recipe${edits.size === 1 ? "" : "s"}` +
+      (removals.length ? ` and permanently delete these ${removals.length}?\n\n${names}` : "?") +
+      (skipped ? `\n\n${skipped} correction${skipped === 1 ? "" : "s"} will be skipped because the recipe is missing or was edited.` : ""))) return;
+
+    if (cloudMode) {
+      for (const [id, fields] of edits) await settle(Cloud.saveRecipe({ id, ...fields }));
+      for (const r of removals) await settle(Cloud.deleteRecipeDoc(r.id));
+    } else {
+      const gone = new Set(removals.map((r) => r.id));
+      recipes = recipes.filter((r) => !gone.has(r.id)).map((r) => ({ ...r, ...edits.get(r.id) }));
+      save();
+      goHome();
+    }
+    toast(`Corrected ${edits.size}, removed ${removals.length} ✅`);
   }
 
   function clearAll() {
@@ -699,57 +1068,6 @@
     save();
     goHome();
     toast("All recipes removed");
-  }
-
-  // ---------- Sample recipes ----------
-  function loadSamples() {
-    const samples = [
-      {
-        title: "Magic Green Cookies",
-        source: "Madeleine Matthews",
-        description: "A stiff, nutty dough that bakes up fast and turns green on the inside as it cools.",
-        prepTime: "15 min", cookTime: "9 min", servings: "24",
-        tags: ["Dessert", "Baking"],
-        ingredients: ["1 cup sunflower seed butter", "2 eggs", "½ cup brown sugar or maple syrup", "2-3 tsp. vanilla", "2 cups flour", "½ tsp. baking soda", "2 tsp. corn starch", "½ tsp. salt", "Milk (omit if using maple syrup)", "Chocolate chips or any other kind of chocolate candies (optional)"],
-        steps: ["Preheat oven to 375°.", "Combine sunflower seed butter, eggs, brown sugar, and vanilla in a bowl until smooth.", "Mix in flour, baking soda, corn starch, and salt. Dough will be stiff.", "Add in a little bit of milk and mix in until dough is softer and more pliable.", "Roll into balls and top with chocolate chips or other chocolate candies, if desired.", "Bake on a cookie sheet for 9 minutes.", "Cool for about an hour and a half, and cookies will be green on the inside. They will continue to develop color over time.", "You can also make a glaze to go on top after cooling."],
-        notes: "Cookies continue to turn green as they cool — this is a normal reaction between the baking soda and sunflower seed butter, not a sign anything went wrong."
-      },
-      {
-        title: "Pistachio & Lemon Olive Oil Cake",
-        description: "A tender, fragrant cake with ground pistachios and bright lemon — lovely with tea.",
-        prepTime: "20 min", cookTime: "40 min", servings: "10",
-        tags: ["Dessert", "Baking", "Family Favorite"],
-        ingredients: ["1 cup shelled pistachios, finely ground", "1½ cups flour", "1 cup sugar", "3 eggs", "¾ cup olive oil", "Zest & juice of 1 lemon", "1½ tsp baking powder", "Pinch of salt"],
-        steps: ["Preheat oven to 350°F and grease a round cake pan.", "Whisk eggs and sugar until pale and fluffy.", "Slowly stream in olive oil, then lemon zest and juice.", "Fold in ground pistachios, flour, baking powder and salt.", "Pour into pan and bake 38–42 min until golden.", "Cool, then dust with powdered sugar and extra pistachios."],
-        notes: "Keeps moist for 3–4 days covered. Freezes beautifully."
-      },
-      {
-        title: "Herbed Spring Pea Soup",
-        description: "Bright green, silky, and ready in 25 minutes — tastes like spring.",
-        prepTime: "10 min", cookTime: "15 min", servings: "4",
-        tags: ["Soup", "Vegetarian", "Quick"],
-        ingredients: ["1 tbsp butter", "1 leek, sliced", "4 cups fresh or frozen peas", "3 cups vegetable stock", "Handful fresh mint & parsley", "Salt & pepper", "Splash of cream (optional)"],
-        steps: ["Melt butter and soften the leek for 5 minutes.", "Add peas and stock, simmer 8 minutes.", "Add herbs, then blend until smooth.", "Season to taste and finish with a swirl of cream."],
-        notes: "Serve with crusty bread and a squeeze of lemon."
-      },
-      {
-        title: "Garlic Butter Roast Chicken",
-        description: "A classic Sunday roast — crispy skin, juicy inside.",
-        prepTime: "15 min", cookTime: "1 hr 20 min", servings: "6",
-        tags: ["Dinner", "Family Favorite"],
-        ingredients: ["1 whole chicken (about 4 lb)", "4 tbsp softened butter", "4 cloves garlic, minced", "1 lemon, halved", "Fresh thyme & rosemary", "Salt & pepper"],
-        steps: ["Preheat oven to 425°F.", "Mix butter with garlic and chopped herbs.", "Rub butter under and over the skin; season well.", "Stuff cavity with lemon and herb sprigs.", "Roast 1 hr 20 min, basting once, until juices run clear.", "Rest 15 minutes before carving."],
-        notes: "Save the bones for stock!"
-      }
-    ];
-    const existing = new Set(recipes.map(r => r.title));
-    let added = 0;
-    samples.forEach(s => {
-      if (!existing.has(s.title)) { recipes.unshift({ id: uid(), created: Date.now(), ...s }); added++; }
-    });
-    save();
-    goHome();
-    toast(added ? `Added ${added} sample recipe${added === 1 ? "" : "s"} 🌱` : "Samples already loaded");
   }
 
   // ---------- Friends ----------
@@ -807,6 +1125,7 @@
 
   async function submitAddFriend(e) {
     e.preventDefault();
+    if (needsConnection()) return;
     const username = e.target.username.value.trim();
     $("#friendAddError").hidden = true;
     if (!username) return;
@@ -830,8 +1149,16 @@
     }
   }
 
-  function openFriendsModal() { $("#friendsModal").hidden = false; }
-  function closeFriendsModal() { $("#friendsModal").hidden = true; }
+  // Friends and collections belong to an account.
+  function cloudReady() {
+    const user = window.Cloud && Cloud.getCurrentUser();
+    if (user && user.username) return true;
+    openAccountSettings();
+    return false;
+  }
+
+  function openFriendsModal() { if (cloudReady()) openModal("friendsModal", closeFriendsModal); }
+  function closeFriendsModal() { closeModal("friendsModal"); }
 
   // ---------- Collections ----------
   let unsubCollections = null;
@@ -871,6 +1198,7 @@
 
     list.querySelectorAll("[data-share]").forEach((btn) =>
       btn.addEventListener("click", async () => {
+        if (needsConnection()) return;
         const c = collectionsCache.find((x) => x.id === btn.dataset.share);
         try {
           if (c.shareEnabled) {
@@ -885,6 +1213,7 @@
       }));
     list.querySelectorAll("[data-delcol]").forEach((btn) =>
       btn.addEventListener("click", () => {
+        if (needsConnection()) return;
         if (confirm("Delete this collection? Recipes inside it are not deleted.")) {
           Cloud.deleteCollectionDoc(btn.dataset.delcol).catch((err) => {
             console.error(err);
@@ -897,7 +1226,7 @@
   async function submitNewCollection(e) {
     e.preventDefault();
     const name = e.target.name.value.trim();
-    if (!name) return;
+    if (!name || needsConnection()) return;
     try {
       await Cloud.saveCollection({ name, recipeIds: [] });
       e.target.reset();
@@ -908,10 +1237,11 @@
     }
   }
 
-  function openCollectionsModal() { $("#collectionsModal").hidden = false; }
-  function closeCollectionsModal() { $("#collectionsModal").hidden = true; }
+  function openCollectionsModal() { if (cloudReady()) openModal("collectionsModal", closeCollectionsModal); }
+  function closeCollectionsModal() { closeModal("collectionsModal"); }
 
   function openAddToCollection(recipeId) {
+    if (!cloudReady()) return;
     const list = $("#addToCollectionList");
     list.innerHTML = collectionsCache.length
       ? collectionsCache.map((c) => {
@@ -927,6 +1257,7 @@
 
     list.querySelectorAll("[data-toggle]").forEach((btn) =>
       btn.addEventListener("click", async () => {
+        if (needsConnection()) return;
         const c = collectionsCache.find((x) => x.id === btn.dataset.toggle);
         const has = (c.recipeIds || []).includes(recipeId);
         const recipeIds = has
@@ -941,9 +1272,9 @@
         }
       }));
 
-    $("#addToCollectionModal").hidden = false;
+    openModal("addToCollectionModal", closeAddToCollection);
   }
-  function closeAddToCollection() { $("#addToCollectionModal").hidden = true; }
+  function closeAddToCollection() { closeModal("addToCollectionModal"); }
 
   // ---------- Shared collection viewer (no login required) ----------
   async function checkForSharedCollectionLink() {
@@ -958,7 +1289,9 @@
     return true;
   }
 
-  function renderSharedCollectionView({ collection, recipes: sharedRecipes }) {
+  function renderSharedCollectionView(result) {
+    const { collection, recipes: sharedRecipes } = result;
+    sharedMode = true;
     document.body.innerHTML = `
       <main class="wrap" style="padding:40px 20px;">
         <div class="grid-head">
@@ -969,8 +1302,8 @@
       </main>`;
     const grid = $("#sharedGrid");
     grid.innerHTML = sharedRecipes.map((r) => `
-      <article class="card" data-id="${r.id}">
-        <div class="card-photo">${r.image ? `<img src="${r.image}" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}</div>
+      <article class="card" data-id="${esc(r.id)}" tabindex="0" role="button" aria-label="${esc(r.title)}">
+        <div class="card-photo${r.image ? "" : " no-photo"}">${r.image ? `<img src="${esc(r.image)}" loading="lazy" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}</div>
         <div class="card-body">
           <h3 class="card-title">${esc(r.title)}</h3>
           ${r.description ? `<p class="card-desc">${esc(r.description)}</p>` : ""}
@@ -978,20 +1311,38 @@
       </article>`).join("");
     $$(".card", grid).forEach((c) => c.addEventListener("click", () => {
       const r = sharedRecipes.find((x) => x.id === c.dataset.id);
-      grid.parentElement.innerHTML = "";
+      $("main").innerHTML = "";
       const wrap = document.createElement("div");
       wrap.className = "wrap";
-      wrap.innerHTML = recipeCardHtml(r);
-      grid.parentElement.appendChild(wrap);
-      const actions = wrap.querySelector(".recipe-actions");
-      if (actions) actions.remove();
+      wrap.innerHTML = `<button class="back-link">← Back to the collection</button><div id="recipeBody">${recipeCardHtml(r)}</div>`;
+      $("main").appendChild(wrap);
+      wrap.querySelectorAll(".recipe-actions .btn:not(#cookBtn)").forEach((b) => b.remove());
+      wrap.querySelector(".back-link").onclick = () => { setCooking(false); renderSharedCollectionView(result); };
+      bindCooking(r.id);
+      window.scrollTo({ top: 0, behavior: "instant" });
     }));
   }
 
   // ---------- Friend profile page ----------
-  async function showFriendProfile(uid, username) {
+  function showFriendProfile(uid, username) {
     closeFriendsModal();
-    const friendRecipes = await Cloud.fetchFriendRecipes(uid);
+    pushView({ view: "friend", uid, username });
+    renderFriendProfile(uid, username);
+  }
+
+  async function renderFriendProfile(uid, username) {
+    viewingId = null;
+    setCooking(false);
+    let friendRecipes;
+    try {
+      friendRecipes = await Cloud.fetchFriendRecipes(uid);
+    } catch (err) {
+      console.error(err);
+      toast("Couldn't load those recipes. Check your connection.");
+      goHome();
+      return;
+    }
+    if ((history.state || {}).view !== "friend") return; // moved on while loading
     const view = $("#recipeView");
     view.innerHTML = `
       <button class="back-link" id="backBtn">← Back to all recipes</button>
@@ -1001,16 +1352,14 @@
       </div>
       <div class="recipe-grid" id="friendGrid"></div>
     `;
-    $("#gridView").hidden = true;
-    $("#filterbar").style.display = "none";
-    view.hidden = false;
+    showPage();
     $("#backBtn").onclick = goHome;
 
     const grid = $("#friendGrid");
     grid.innerHTML = friendRecipes.map((r) => `
-      <article class="card" data-id="${r.id}">
-        <div class="card-photo">
-          ${r.image ? `<img src="${r.image}" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}
+      <article class="card" data-id="${esc(r.id)}" tabindex="0" role="button" aria-label="${esc(r.title)}">
+        <div class="card-photo${r.image ? "" : " no-photo"}">
+          ${r.image ? `<img src="${esc(r.image)}" loading="lazy" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}
         </div>
         <div class="card-body">
           <h3 class="card-title">${esc(r.title)}</h3>
@@ -1022,11 +1371,12 @@
       const r = friendRecipes.find((x) => x.id === c.dataset.id);
       showReadOnlyRecipe(r);
     }));
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({ top: 0, behavior: "instant" });
   }
 
   function showReadOnlyRecipe(r) {
     viewingId = null;
+    pushView({ view: "friendRecipe", id: r.id });
     const view = $("#recipeView");
     view.innerHTML = `
       <button class="back-link" id="backBtn">← Back</button>
@@ -1039,18 +1389,36 @@
     // write the sharedViaCount field that collection membership maintains).
     const actions = $(".recipe-actions", view);
     if (actions) actions.querySelectorAll("#editBtn, #deleteBtn, #addToCollectionBtn").forEach((b) => b.remove());
-    $("#backBtn").onclick = () => showFriendProfile(r.ownerId, r.ownerUsername);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    $("#printBtn").onclick = () => window.print();
+    $("#shareBtn").onclick = () => shareRecipe(r);
+    bindCooking(r.id);
+    $("#backBtn").onclick = () => history.back();
+    window.scrollTo({ top: 0, behavior: "instant" });
   }
+
+  // ---------- Install ----------
+  async function installApp() {
+    if (window.PWA && await PWA.install()) return;
+    openModal("installModal", closeInstallHelp);
+  }
+  function closeInstallHelp() { closeModal("installModal"); }
 
   // ---------- Wire up ----------
   function init() {
     $("#addRecipeBtn").onclick = () => openEditor();
-    $("#homeLink").onclick = (e) => { e.preventDefault(); searchTerm = ""; $("#searchInput").value = ""; activeTag = "All"; goHome(); };
+    $("#homeLink").onclick = (e) => { e.preventDefault(); searchTerm = ""; $("#searchInput").value = ""; activeTag = "All"; homeScroll = 0; goHome(); };
     $("#closeEditor").onclick = closeEditor;
     $("#cancelEditor").onclick = closeEditor;
     $("#recipeForm").addEventListener("submit", submitForm);
     $("#f-image").addEventListener("change", handleImage);
+    $("#removeImage").onclick = () => setPhoto("");
+    $("#syncStatus").onclick = openAccountSettings;
+    window.addEventListener("online", refreshSyncStatus);
+    window.addEventListener("offline", refreshSyncStatus);
+    history.scrollRestoration = "manual";
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.target.classList && e.target.classList.contains("card")) e.target.click();
+    });
 
     $("#searchInput").addEventListener("input", (e) => {
       searchTerm = e.target.value.trim();
@@ -1073,21 +1441,19 @@
     menuList.addEventListener("click", (e) => {
       const action = e.target.dataset.action;
       if (!action) return;
-      ({ export: exportAll, import: () => $("#importFile").click(), loadSamples, clearAll, account: openAccountSettings, friends: openFriendsModal, collections: openCollectionsModal }[action] || (() => {}))();
+      ({ export: exportAll, import: () => $("#importFile").click(), clearAll, install: installApp, account: openAccountSettings, friends: openFriendsModal, collections: openCollectionsModal }[action] || (() => {}))();
     });
     $("#importFile").addEventListener("change", importAll);
 
     // close modal on backdrop / Esc
     $("#editorModal").addEventListener("click", (e) => { if (e.target.id === "editorModal") closeEditor(); });
     document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape") return;
-      // Elements may not exist on this page — e.g. the anonymous
-      // shared-collection viewer replaces document.body entirely, leaving
-      // this listener attached to a page with none of these modals.
-      if ($("#editorModal") && !$("#editorModal").hidden) closeEditor();
-      if ($("#accountModal") && !$("#accountModal").hidden) closeAccountSettings();
-      if ($("#friendsModal") && !$("#friendsModal").hidden) closeFriendsModal();
+      if (e.key !== "Escape" || window.CloseWatcher) return;
+      const top = [...openModals.values()].pop();
+      if (top) top.close();
     });
+    $("#closeInstallModal").onclick = closeInstallHelp;
+    $("#installModal").addEventListener("click", (e) => { if (e.target.id === "installModal") closeInstallHelp(); });
 
     // Account / cloud sync modal
     $("#closeAccountModal").onclick = closeAccountSettings;
@@ -1114,11 +1480,23 @@
     $("#closeAddToCollectionModal").onclick = closeAddToCollection;
     $("#addToCollectionModal").addEventListener("click", (e) => { if (e.target.id === "addToCollectionModal") closeAddToCollection(); });
 
-    checkForSharedCollectionLink().then((handled) => {
+    // A failed share link (offline, or deleted) must still open the app.
+    checkForSharedCollectionLink().catch((err) => {
+      console.error(err);
+      toast("That shared collection couldn't be opened.");
+      return false;
+    }).then((handled) => {
       if (handled) return;
+      updateStorageUI(cloudMode);
       renderFilters();
       renderGrid();
       cloudInit();
+      openLinkedRecipe();
+      // "Add a recipe" from the installed app's long-press menu.
+      if (new URLSearchParams(location.search).get("action") === "add") {
+        history.replaceState(null, "", location.pathname);
+        openEditor();
+      }
     });
   }
 

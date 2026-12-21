@@ -8,6 +8,23 @@
   let currentUser = null; // { uid, email, username }
   const listeners = { authChange: [] };
 
+  // The last signed-in profile, kept so the app can open straight into the
+  // right cookbook with no connection. Holds nothing secret: Firebase keeps
+  // the session itself.
+  const PROFILE_KEY = "pistachio-kitchen-profile";
+  function rememberedUser() {
+    try { return JSON.parse(localStorage.getItem(PROFILE_KEY)); } catch { return null; }
+  }
+  function remember(user) {
+    try {
+      if (user && user.username) localStorage.setItem(PROFILE_KEY, JSON.stringify(user));
+      else localStorage.removeItem(PROFILE_KEY);
+    } catch { /* storage full or blocked: only costs a slower offline start */ }
+  }
+  function notify() {
+    listeners.authChange.forEach((fn) => fn(currentUser));
+  }
+
   function ready() {
     return !!(window.firebase && window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey);
   }
@@ -17,25 +34,69 @@
     if (!ready()) return;
     firebase.initializeApp(window.FIREBASE_CONFIG);
     db = firebase.firestore();
+    // Keeps recipes on the device and queues edits made offline. Must run
+    // before any other Firestore call. Fails in some private windows, where
+    // the app simply stays online-only.
+    db.enablePersistence({ synchronizeTabs: true })
+      .catch((err) => console.warn("Offline recipes unavailable:", err.code));
     auth = firebase.auth();
 
-    auth.onAuthStateChanged(async (user) => {
-      if (!user) {
-        currentUser = null;
-        listeners.authChange.forEach((fn) => fn(null));
-        return;
-      }
-      const profile = await db.collection("users").doc(user.uid).get();
-      currentUser = {
-        uid: user.uid,
-        email: user.email,
-        username: profile.exists ? profile.data().username : null,
-      };
-      if (currentUser.username) {
-        try { await runMigrationIfNeeded(); } catch (err) { console.error("Migration failed:", err); }
-      }
-      listeners.authChange.forEach((fn) => fn(currentUser));
+    auth.onAuthStateChanged((user) => { if (!signingUp) handleUser(user); });
+    window.addEventListener("online", () => {
+      if (currentUser && currentUser.unreachable) handleUser(auth.currentUser);
     });
+  }
+
+  // True while signUp() is between creating the account and writing its
+  // profile, when "no profile yet" is expected rather than a broken account.
+  let signingUp = false;
+
+  async function handleUser(user) {
+    if (!user) {
+      currentUser = null;
+      remember(null);
+      notify();
+      return;
+    }
+
+    // Start from the remembered profile so a slow or missing connection does
+    // not hold up the cookbook, then confirm it with the server.
+    const saved = rememberedUser();
+    const known = saved && saved.uid === user.uid ? saved : null;
+    if (known) {
+      currentUser = { uid: user.uid, email: user.email, username: known.username };
+      notify();
+    }
+
+    let profile = null;
+    try {
+      profile = await db.collection("users").doc(user.uid).get();
+    } catch (err) {
+      console.warn("Could not load the profile:", err.code || err);
+    }
+    if (!auth.currentUser || auth.currentUser.uid !== user.uid) return; // signed out meanwhile
+
+    // "Missing" only counts when the server said so, not the offline copy.
+    const unreachable = !profile || (!profile.exists && profile.metadata.fromCache);
+    if (unreachable) {
+      if (!known) {
+        currentUser = { uid: user.uid, email: user.email, username: null, unreachable: true };
+        notify();
+      }
+      return;
+    }
+
+    const username = profile.exists ? profile.data().username : null;
+    if (known && known.username === username) {
+      runMigrationIfNeeded().catch((err) => console.error("Migration failed:", err));
+      return;
+    }
+    currentUser = { uid: user.uid, email: user.email, username };
+    remember(currentUser);
+    if (username) {
+      try { await runMigrationIfNeeded(); } catch (err) { console.error("Migration failed:", err); }
+    }
+    notify();
   }
 
   function onAuthChange(fn) {
@@ -55,6 +116,16 @@
     const taken = await usernameTaken(username);
     if (taken) throw new Error("That username is already taken.");
 
+    signingUp = true;
+    try {
+      return await createAccount({ email, password, username });
+    } finally {
+      signingUp = false;
+      if (auth.currentUser) handleUser(auth.currentUser);
+    }
+  }
+
+  async function createAccount({ email, password, username }) {
     const cred = await auth.createUserWithEmailAndPassword(email, password);
     const uid = cred.user.uid;
 
@@ -115,6 +186,7 @@
     }
 
     currentUser = { uid: user.uid, email: user.email, username };
+    remember(currentUser);
     if (currentUser.email === MIGRATION_OWNER_EMAIL) {
       try { await runMigrationIfNeeded(); } catch (err) { console.error("Migration failed:", err); }
     }
@@ -174,6 +246,7 @@
     }
 
     currentUser = { ...currentUser, uid: user.uid, email: user.email, username: newUsername };
+    remember(currentUser);
     // ownerUsername is denormalized onto every recipe so friends' recipe cards
     // can show an author without a users/ lookup per card. Nothing keeps it in
     // sync on its own, so a rename has to rewrite the user's own recipes or
@@ -211,7 +284,11 @@
     return recipesCollection()
       .where("ownerId", "==", currentUser.uid)
       .onSnapshot(
-        (snap) => onChange(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+        { includeMetadataChanges: true },
+        (snap) => onChange(
+          snap.docs.map((d) => ({ ...d.data(), id: d.id })),
+          { fromCache: snap.metadata.fromCache, pending: snap.metadata.hasPendingWrites }
+        ),
         onError
       );
   }
@@ -329,8 +406,10 @@
   }
 
   function watchMyCollections(onChange, onError) {
+    // The rules only allow this list with a limit of 50 or less.
     return collectionsRef()
       .where("ownerId", "==", currentUser.uid)
+      .limit(50)
       .onSnapshot(
         (snap) => onChange(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
         onError
@@ -442,9 +521,10 @@
       return { collection, recipes: [] };
     }
     const recipeDocs = await Promise.all(
-      collection.recipeIds.map((id) => recipesCollection().doc(id).get())
+      // One deleted or unreadable recipe must not break the whole link.
+      collection.recipeIds.map((id) => recipesCollection().doc(id).get().catch(() => null))
     );
-    const recipes = recipeDocs.filter((d) => d.exists).map((d) => ({ id: d.id, ...d.data() }));
+    const recipes = recipeDocs.filter((d) => d && d.exists).map((d) => ({ id: d.id, ...d.data() }));
     return { collection, recipes };
   }
 
@@ -488,6 +568,7 @@
     ready,
     onAuthChange,
     getCurrentUser,
+    rememberedUser,
     usernameTaken,
     signUp,
     signIn,

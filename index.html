@@ -2,19 +2,20 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>The Pistachio Kitchen</title>
   <meta name="description" content="A personal online cookbook — find, share, and print your favorite recipes." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Nunito+Sans:wght@400;600;700&family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🥗</text></svg>" />
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
 
   <!-- ===== PWA / installability ===== -->
   <link rel="manifest" href="manifest.webmanifest" />
   <meta name="theme-color" content="#6ba04a" />
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Pistachio Kitchen" />
@@ -35,17 +36,17 @@
           <span class="search-icon" aria-hidden="true">🔍</span>
           <input type="search" id="searchInput" placeholder="Search recipes…" aria-label="Search recipes" />
         </label>
-        <span class="sync-status" id="syncStatus" hidden></span>
+        <button type="button" class="sync-status" id="syncStatus" hidden></button>
         <button class="btn btn-primary" id="addRecipeBtn">+ Add Recipe</button>
         <div class="menu">
-          <button class="btn btn-ghost" id="menuBtn" aria-haspopup="true" aria-expanded="false">⋯</button>
+          <button class="btn btn-ghost" id="menuBtn" aria-label="Menu" aria-haspopup="true" aria-expanded="false">⋯</button>
           <div class="menu-list" id="menuList" hidden>
             <button data-action="account">👤  Account / Sync…</button>
             <button data-action="friends">🧑‍🤝‍🧑  Friends…</button>
             <button data-action="collections">📁  Collections…</button>
+            <button data-action="install" hidden>📲  Install app</button>
             <button data-action="export">⬇️  Backup / Export</button>
             <button data-action="import">⬆️  Import backup</button>
-            <button data-action="loadSamples">🌱  Load sample recipes</button>
             <button data-action="clearAll" class="danger">🗑️  Remove all recipes</button>
           </div>
         </div>
@@ -75,7 +76,7 @@
 
   <footer class="site-footer">
     <div class="wrap">
-      <p>Made with 🌿 &nbsp;•&nbsp; Your recipes are saved right here in your browser.</p>
+      <p>Made with 🌿 &nbsp;•&nbsp; <span id="storageNote">Your recipes are saved right here in your browser.</span></p>
     </div>
   </footer>
 
@@ -107,6 +108,7 @@
           <div class="image-picker">
             <input id="f-image" name="image" type="file" accept="image/*" />
             <div class="image-preview" id="imagePreview" hidden><img id="imagePreviewImg" alt="Preview" /></div>
+            <button type="button" class="btn btn-ghost btn-inline" id="removeImage" hidden>Remove photo</button>
           </div>
         </div>
 
@@ -314,8 +316,32 @@
   <!-- hidden file input for import -->
   <input type="file" id="importFile" accept="application/json,.json" hidden />
 
+  <!-- ===== Install steps for iPhone / iPad, which have no install prompt ===== -->
+  <div class="modal-backdrop" id="installModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="installModalTitle">
+      <div class="modal-head">
+        <h2 id="installModalTitle">Install the app</h2>
+        <button class="icon-btn" id="closeInstallModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <ol class="install-steps">
+          <li>Open this page in Safari.</li>
+          <li>Tap the Share button.</li>
+          <li>Choose <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
+        </ol>
+        <p class="hint">Sign in again the first time you open it from the Home Screen.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- shown when a newer version has been downloaded -->
+  <div class="update-bar" id="updateBar" role="status" hidden>
+    <span>A new version is ready.</span>
+    <button type="button" class="btn btn-primary" id="updateRefresh">Refresh</button>
+  </div>
+
   <!-- toast -->
-  <div class="toast" id="toast" hidden></div>
+  <div class="toast" id="toast" role="status" hidden></div>
 
   <!-- ===== Cloud sync (Firebase) ===== -->
   <!-- firebase-config.js defines window.FIREBASE_CONFIG. If that file is missing
@@ -323,32 +349,11 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="version.js"></script>
   <script src="firebase-config.js"></script>
   <script src="cloud.js"></script>
 
   <script src="app.js"></script>
-  <script>
-    if ("serviceWorker" in navigator) {
-      // A new worker calls skipWaiting() and activates immediately, but THIS
-      // already-loaded page keeps talking to the old controller until every
-      // tab is closed at once -- so a user can sit on stale cached JS
-      // indefinitely while believing they refreshed. controllerchange fires
-      // the moment the new worker takes over; reload once (guarded, since a
-      // reload loop here would brick the app) to pick up the fresh assets.
-      let reloading = false;
-      navigator.serviceWorker.addEventListener("controllerchange", () => {
-        if (reloading) return;
-        reloading = true;
-        window.location.reload();
-      });
-      window.addEventListener("load", () => {
-        navigator.serviceWorker.register("sw.js").then((reg) => {
-          reg.update();
-        }).catch((err) => {
-          console.warn("Service worker registration failed:", err);
-        });
-      });
-    }
-  </script>
+  <script src="pwa.js"></script>
 </body>
 </html>
