@@ -312,12 +312,20 @@
     await recipesCollection().doc(id).delete();
   }
 
-  async function fetchFriendRecipes(friendUid) {
-    const snap = await recipesCollection()
+  // Everything a friend lets their friends see. Both filters are required:
+  // firestore.rules refuses a query that could match a private recipe.
+  function watchFriendRecipes(friendUid, onChange, onError) {
+    return recipesCollection()
       .where("ownerId", "==", friendUid)
       .where("visibility", "in", ["friends", "public"])
-      .get();
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      .onSnapshot(
+        { includeMetadataChanges: true },
+        (snap) => onChange(
+          snap.docs.map((d) => ({ ...d.data(), id: d.id })),
+          { fromCache: snap.metadata.fromCache, changed: snap.docChanges().length > 0 }
+        ),
+        onError
+      );
   }
 
   // Sharing the whole cookbook with friends is a preference on the profile
@@ -418,8 +426,9 @@
         async (snap) => {
           const friends = await Promise.all(
             snap.docs.map(async (d) => {
-              const profile = await db.collection("users").doc(d.id).get();
-              return { uid: d.id, username: profile.exists ? profile.data().username : d.id };
+              // Offline, a name not seen before must not lose the whole list.
+              const profile = await db.collection("users").doc(d.id).get().catch(() => null);
+              return { uid: d.id, username: (profile && profile.exists && profile.data().username) || "A friend" };
             })
           );
           onChange(friends);
@@ -605,7 +614,7 @@
     watchMyRecipes,
     saveRecipe,
     deleteRecipeDoc,
-    fetchFriendRecipes,
+    watchFriendRecipes,
     watchShareAll,
     setShareAll,
     lookupUsername,

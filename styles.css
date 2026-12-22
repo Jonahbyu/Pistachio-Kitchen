@@ -362,8 +362,6 @@ button.chapter-label:hover, button.cook:hover { opacity: .75; }
 /* ===== Friends list ===== */
 .friend-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .friend-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--cream); }
-.friend-list .friend-name { font-weight: 700; cursor: pointer; }
-.friend-list .friend-name:hover { color: var(--pistachio-dark); }
 .friend-actions { display: flex; gap: 8px; }
 .share-all { display: flex; align-items: flex-start; gap: 12px; margin-top: 24px; font-size: 14px; color: var(--ink-soft); cursor: pointer; }
 .share-all input { flex: none; width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--pistachio-dark); }
@@ -464,3 +462,39 @@ body { padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(saf
   .update-bar, .toast, #resetTicks { display: none !important; }
   .tickable[aria-checked="true"] > span { text-decoration: none; opacity: 1; }
 }
+
+/* ===== Whose recipes: mine, all, friends' feed ===== */
+.scope-switch { margin-bottom: 18px; }
+.scope-switch button { font-size: 14px; padding: 9px 16px; display: inline-flex; align-items: center; gap: 7px; }
+.count-dot { min-width: 20px; padding: 0 6px; border-radius: 10px; background: #87323a; color: #fff; font-size: 12px; line-height: 20px; text-align: center; }
+#personBack { margin: -8px 0 8px; }
+.field .check-line { display: flex; align-items: center; gap: 9px; margin: 11px 0 0; cursor: pointer; }
+.field .check-line input { width: 19px; height: 19px; margin: 0; flex: none; accent-color: var(--pistachio-dark); }
+.shared-by { display: flex; gap: 9px; margin: 0 0 14px; color: var(--ink-soft); font-size: 15px; overflow-wrap: anywhere; }
+.shared-by .i { margin-top: 2px; }
+.shared-by .cook { font-weight: 700; --tab: var(--pistachio-deep); }
+.shared-note { display: block; font-family: var(--serif); font-size: 18px; color: var(--ink); margin-top: 3px; white-space: pre-line; }
+
+/* ===== Friends' feed ===== */
+.feed { max-width: 680px; display: grid; gap: 32px; }
+.post { min-width: 0; }
+.post-head { display: flex; align-items: center; gap: 11px; margin-bottom: 10px; }
+.post-head p { margin: 0; line-height: 1.35; }
+.avatar { width: 38px; height: 38px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--pistachio-soft); color: var(--pistachio-dark); font-family: var(--serif); font-weight: 600; font-size: 19px; }
+.post-name { font: inherit; font-weight: 700; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer; }
+.post-name:hover { color: var(--pistachio-dark); text-decoration: underline; }
+.post-when { display: block; font-size: 13.5px; color: var(--ink-soft); }
+.post-new { margin-left: 5px; padding: 1px 7px; border-radius: 6px; background: #87323a; color: #fff; font-size: 12px; }
+.post-note { margin: 0 0 11px; font-family: var(--serif); font-size: 18px; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-line; }
+.post-card { border-top: 5px solid var(--tab); }
+.post-body { padding: 14px 18px 17px; }
+.post-body .card-title { padding: 2px 0 0; font-size: 23px; }
+.post-about { margin: 6px 0 0; color: var(--ink-soft); font-size: 15px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+:is(.post-name, .view-switch button, .back-link, .cook):focus-visible { outline: 3px solid var(--pistachio-deep); outline-offset: 2px; }
+
+@media (max-width: 780px) {
+  .scope-switch { display: flex; margin-bottom: 16px; }
+  .scope-switch button { flex: 1 1 auto; justify-content: center; padding: 10px 8px; white-space: nowrap; }
+}
+.cooking .shared-by { display: none; }
+@media print { .shared-by { display: none !important; } }

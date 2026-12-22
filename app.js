@@ -21,6 +21,13 @@
   let viewingId = null;
   let viewMode = "card"; // "card" | "index"
 
+  // Which shelf the grid shows. A friend's page is a browser history entry on
+  // top of it, so Back returns to the shelf it was opened from.
+  const SCOPE_KEY = "pistachio-kitchen-scope";
+  const SCOPES = { mine: "My Recipes", all: "All Recipes", feed: "Friends' Feed" };
+  let scope = SCOPES[localStorage.getItem(SCOPE_KEY)] ? localStorage.getItem(SCOPE_KEY) : "mine";
+  let person = (history.state || {}).person || ""; // uid of the friend whose page is open
+
   // ---------- Icons ----------
   const ICONS = {
     search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
@@ -95,6 +102,42 @@
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   }
 
+  // ---------- Whose recipes ----------
+  // Friends' recipes stay apart from `recipes`, so nothing that edits, backs up
+  // or imports the user's own cookbook can touch them.
+  const shelves = new Map(); // friend uid -> { recipes, loaded, stop }
+  let friendsKnown = false; // the friends list itself has arrived
+
+  const friendRecipes = () => [...shelves.values()].flatMap((s) => s.recipes);
+  const isMine = (r) => recipes.includes(r);
+  const findRecipe = (id) => recipes.find((r) => r.id === id) || friendRecipes().find((r) => r.id === id);
+  const friendName = (uid) => (friendsCache.find((f) => f.uid === uid) || {}).username || "A friend";
+  const hasAccount = () => cloudMode && !!(Cloud.getCurrentUser() || Cloud.rememberedUser() || {}).username;
+  const currentScope = () => (hasAccount() ? scope : "mine");
+  const friendsLoaded = () => !hasAccount() || (friendsKnown && [...shelves.values()].every((s) => s.loaded));
+
+  // feedAt is set when the owner posts a recipe. Only posts reach the feed, so
+  // sharing a whole cookbook does not pour every recipe into it.
+  const isPosted = (r) => !!r.feedAt && ["friends", "public"].includes(r.visibility);
+
+  function pool() {
+    if (person) return (shelves.get(person) || { recipes: [] }).recipes;
+    if (currentScope() === "mine") return recipes;
+    const everything = [...recipes, ...friendRecipes()];
+    return currentScope() === "feed"
+      ? everything.filter(isPosted).sort((a, b) => b.feedAt - a.feedAt)
+      : everything.sort(byNewest);
+  }
+  function poolLoaded() {
+    if (person) return friendsLoaded();
+    return recipesLoaded && (currentScope() === "mine" || friendsLoaded());
+  }
+
+  function setScope(next) {
+    scope = next;
+    try { localStorage.setItem(SCOPE_KEY, next); } catch { /* only forgets the choice */ }
+  }
+
   // ---------- Cloud sync (via cloud.js) ----------
   let unsubMyRecipes = null;
   let syncMeta = null; // { fromCache, pending } from the last recipe snapshot
@@ -165,6 +208,8 @@
         if (unsubCollections) { unsubCollections(); unsubCollections = null; }
         if (unsubShareAll) { unsubShareAll(); unsubShareAll = null; }
         shareAll = false;
+        clearShelves();
+        person = "";
         cloudMode = false;
         recipes = load();
         recipesLoaded = true;
@@ -233,13 +278,17 @@
       String(a.title).localeCompare(String(b.title));
   }
 
+  function updateRecipes(next) {
+    redrawAfter(() => { recipes = next.sort(byNewest); });
+  }
+
   // Snapshots also arrive when only the sync state changed, so redraw the open
   // recipe only when it is really different: no lost place while cooking.
-  function updateRecipes(next) {
-    const before = viewingId && JSON.stringify(recipes.find((r) => r.id === viewingId));
-    recipes = next.sort(byNewest);
+  function redrawAfter(change) {
+    const before = viewingId && JSON.stringify(findRecipe(viewingId));
+    change();
     if (viewingId) {
-      const now = recipes.find((r) => r.id === viewingId);
+      const now = findRecipe(viewingId);
       if (!now) goHome();
       else if (JSON.stringify(now) !== before) renderRecipeView({ keepScroll: true });
     } else if (!$("#gridView").hidden) {
@@ -463,14 +512,18 @@
   // Each recipe or friend page is a browser history entry, so the phone's
   // Back button and swipe go back a page instead of leaving the app.
   let homeScroll = 0;
+  let personScroll = 0;
   let goingHome = false; // a jump back to the grid is already under way
   let sharedMode = false;
   const homeUrl = () => location.pathname + location.search;
 
   function pushView(state, hash = "") {
     const current = history.state || {};
-    if (!$("#gridView").hidden) homeScroll = window.scrollY;
-    if (current.view === state.view && current.id === state.id && current.uid === state.uid) return;
+    if (!$("#gridView").hidden) {
+      if (person) personScroll = window.scrollY;
+      else homeScroll = window.scrollY;
+    }
+    if (current.view === state.view && current.id === state.id && current.person === state.person) return;
     history.pushState({ ...state, depth: (current.depth || 0) + 1 }, "", homeUrl() + hash);
   }
 
@@ -478,12 +531,12 @@
     goingHome = false;
     if (sharedMode) return;
     const state = e.state || {};
-    if (state.view === "recipe" && recipes.some((r) => r.id === state.id)) {
+    if (person !== (state.person || "")) activeChapter = activeTag = activeCook = "";
+    person = state.person || "";
+    if (state.view === "recipe" && findRecipe(state.id)) {
       viewingId = state.id;
       viewMode = "card";
       renderRecipeView();
-    } else if (state.view === "friend") {
-      renderFriendProfile(state.uid, state.username);
     } else {
       renderHome();
     }
@@ -495,16 +548,19 @@
   function openLinkedRecipe() {
     if (!linkedRecipe || !recipesLoaded) return;
     const id = decodeURIComponent(linkedRecipe);
+    const found = findRecipe(id);
+    if (!found && !friendsLoaded()) return; // it may be a friend's
     linkedRecipe = null;
+    person = "";
     history.replaceState(null, "", homeUrl());
-    if (recipes.some((r) => r.id === id)) showRecipe(id);
+    if (found) showRecipe(id);
   }
 
   // ---------- Rendering: grid ----------
   // Tags worth offering inside the open chapter: shared by at least two of its
   // recipes, but not by all of them.
   function chapterTags() {
-    const inside = recipes.filter((r) => chapterOf(r) === activeChapter);
+    const inside = pool().filter((r) => chapterOf(r) === activeChapter);
     const counts = new Map();
     inside.forEach((r) => new Set(r.tags || []).forEach((t) => counts.set(t, (counts.get(t) || 0) + 1)));
     const own = CHAPTERS.filter((c) => c.key === activeChapter).flatMap((c) => c.tags);
@@ -514,14 +570,15 @@
   }
 
   function renderFilters() {
-    const used = new Set(recipes.map(chapterOf));
+    const used = new Set(pool().map(chapterOf));
     if (activeChapter && !used.has(activeChapter)) activeChapter = "";
     const bar = $("#tagFilters");
     bar.innerHTML = ["", ...CHAPTER_ORDER.filter((k) => used.has(k))].map((k) =>
       `<button class="tab ch-${k || "all"}" data-chapter="${k}" aria-pressed="${k === activeChapter}">${k ? esc(chapterName(k)) : "All"}</button>`
     ).join("");
     // Tabs would be noise in a cookbook that has only one chapter so far.
-    $("#filterbar").style.display = used.size > 1 && !$("#gridView").hidden ? "" : "none";
+    const feed = !person && currentScope() === "feed";
+    $("#filterbar").style.display = used.size > 1 && !feed && !$("#gridView").hidden ? "" : "none";
     const open = $('.tab[aria-pressed="true"]', bar);
     if (open) bar.scrollLeft = open.offsetLeft - (bar.clientWidth - open.offsetWidth) / 2;
   }
@@ -533,13 +590,45 @@
     activeCook = cook;
     searchTerm = "";
     $("#searchInput").value = "";
+    if (person && !$("#gridView").hidden) { // stay on the friend's page
+      personScroll = 0;
+      renderHome();
+      return;
+    }
     homeScroll = 0;
     goHome();
   }
 
+  function openScope(next) {
+    setScope(next);
+    if (next === "feed") feedSeenBefore = feedSeen();
+    showOnly({});
+  }
+
+  // Above the grid: whose recipes these are, and the way to other people's.
+  function renderScope() {
+    const now = currentScope();
+    const back = $("#personBack");
+    back.hidden = !person;
+    if (person) back.innerHTML = `${icon("back")} ${SCOPES[now]}`;
+
+    const bar = $("#scopeSwitch");
+    bar.hidden = !hasAccount() || !!person;
+    const fresh = bar.hidden || now === "feed" ? 0
+      : friendRecipes().filter((r) => isPosted(r) && r.feedAt > feedSeen()).length;
+    bar.innerHTML = Object.entries({ mine: "Mine", all: "All", feed: "Friends' feed" }).map(([key, label]) =>
+      `<button type="button" data-scope="${key}" class="${key === now ? "active" : ""}" aria-pressed="${key === now}">${label}${
+        key === "feed" && fresh ? `<span class="count-dot">${fresh}<span class="sr-only"> new</span></span>` : ""}</button>`).join("");
+
+    const people = $("#people");
+    people.hidden = !!person || now !== "all" || !!searchTerm || !friendsCache.length;
+    people.innerHTML = people.hidden ? "" : friendsCache.map((f) =>
+      `<button type="button" class="chip" data-person="${esc(f.uid)}">${icon("friends")}${esc(f.username)}'s recipes</button>`).join("");
+  }
+
   function filtered() {
     const term = searchTerm.toLowerCase();
-    return recipes.filter(r => {
+    return pool().filter(r => {
       if (activeChapter && chapterOf(r) !== activeChapter) return false;
       if (activeTag && !(r.tags || []).includes(activeTag)) return false;
       if (activeCook && !cooksOf(r).includes(activeCook)) return false;
@@ -552,10 +641,12 @@
 
   function cardHtml(r) {
     const cooks = cooksOf(r).join(", ");
-    const seenBy = { friends: ["friends", "Friends can see this"], public: ["globe", "Anyone can see this"] }[r.visibility];
+    const theirs = shelves.has(r.ownerId);
+    const seenBy = !theirs && { friends: ["friends", "Friends can see this"], public: ["globe", "Anyone can see this"] }[r.visibility];
     const meta = [
       r.cookTime || r.prepTime ? `<span>${icon("clock")}${esc(r.cookTime || r.prepTime)}</span>` : "",
       seenBy ? `<span title="${seenBy[1]}">${icon(seenBy[0])}<span class="sr-only">${seenBy[1]}</span></span>` : "",
+      theirs && !person ? `<span title="Shared with you by ${esc(friendName(r.ownerId))}">${icon("friends")}${esc(friendName(r.ownerId))}</span>` : "",
     ].join("");
     return `
       <article class="card ch-${chapterOf(r)}" data-id="${esc(r.id)}" tabindex="0" role="button" aria-label="${esc(r.title)}">
@@ -574,17 +665,20 @@
     const grid = $("#recipeGrid");
     const empty = $("#emptyState");
     const list = filtered();
+    const shelf = pool();
+    const feed = !person && currentScope() === "feed";
+    renderScope();
 
     const narrowed = activeTag || activeCook;
     $("#gridTitle").textContent =
       searchTerm ? `Results for “${searchTerm}”` :
       activeCook ? `From ${activeCook}` :
       activeChapter ? chapterName(activeChapter) :
-      activeTag || "All Recipes";
-    const cooks = new Set(recipes.flatMap(cooksOf)).size;
-    $("#gridCount").textContent = !recipes.length ? "" :
+      activeTag || (person ? `${friendName(person)}'s Recipes` : hasAccount() ? SCOPES[scope] : "All Recipes");
+    const cooks = new Set(shelf.flatMap(cooksOf)).size;
+    $("#gridCount").textContent = !shelf.length || feed ? "" :
       `${list.length} recipe${list.length === 1 ? "" : "s"}` +
-      (cooks > 1 && list.length === recipes.length ? ` from ${cooks} cooks` : "");
+      (cooks > 1 && list.length === shelf.length ? ` from ${cooks} cooks` : "");
 
     const refine = $("#refine");
     const chips = activeChapter && !searchTerm ? chapterTags() : [];
@@ -592,29 +686,41 @@
     refine.innerHTML = chips.map((t) =>
       `<button class="chip" data-tag="${esc(t)}" aria-pressed="${t === activeTag}">${esc(t)}${t === activeTag ? icon("close") : ""}</button>`).join("") +
       (narrowed && !activeChapter ? `<button class="chip" data-tag="">Show all recipes</button>` : "");
-    refine.hidden = !refine.innerHTML || !recipes.length;
+    refine.hidden = !refine.innerHTML || !shelf.length;
 
-    if (!recipes.length) {
+    if (!shelf.length) {
       grid.innerHTML = "";
       empty.hidden = false;
-      if (!recipesLoaded) {
+      if (!poolLoaded()) {
         empty.innerHTML = navigator.onLine
           ? `<div class="empty-icon">${icon("book")}</div><h2>Getting your recipes…</h2>`
           : `<div class="empty-icon">${icon("offline")}</div><h2>You're offline</h2>
              <p>Your recipes will show up here once you're connected. After that they work offline too.</p>`;
         return;
       }
+      if (person || feed) {
+        const [title, text] = person ? ["Nothing here yet", `${esc(friendName(person))} isn't sharing any recipes with you right now.`]
+          : friendsCache.length ? ["No posts yet", "Open one of your recipes and choose “Post to friends”. When a friend posts one, it shows up here."]
+          : ["Your feed starts with a friend", "Add someone by username. The recipes they post show up here."];
+        empty.innerHTML = `<div class="empty-icon">${icon("friends")}</div><h2>${title}</h2><p>${text}</p>
+          ${friendsCache.length ? "" : `<div class="actions"><button class="btn btn-primary" id="emptyFriends">Add a friend</button></div>`}`;
+        if (!friendsCache.length) $("#emptyFriends").onclick = openFriendsModal;
+        return;
+      }
       const canSignIn = !cloudMode && window.Cloud && Cloud.ready();
+      const canBrowse = currentScope() === "mine" && friendRecipes().length > 0;
       empty.innerHTML = `
         <div class="empty-icon">${icon("book")}</div>
         <h2>Your cookbook is empty</h2>
         <p>${canSignIn ? "Sign in to see your recipes, or add one on this device." : "Add your first recipe to get started."}</p>
         <div class="actions">
           ${canSignIn ? `<button class="btn btn-primary" id="emptySignIn">Sign in</button>` : ""}
+          ${canBrowse ? `<button class="btn btn-ghost" id="emptyBrowse">See your friends' recipes</button>` : ""}
           <button class="btn ${canSignIn ? "btn-ghost" : "btn-primary"}" id="emptyAdd">+ Add a recipe</button>
         </div>`;
       $("#emptyAdd").onclick = () => openEditor();
       if (canSignIn) $("#emptySignIn").onclick = openAccountSettings;
+      if (canBrowse) $("#emptyBrowse").onclick = () => openScope("all");
       return;
     }
 
@@ -631,6 +737,7 @@
     }
 
     empty.hidden = true;
+    if (feed) { renderFeed(grid, list); return; }
     // The full cookbook reads chapter by chapter; anything narrower is one list.
     const whole = !searchTerm && !activeChapter && !narrowed;
     const groups = whole ? CHAPTER_ORDER.map((k) => [k, list.filter((r) => chapterOf(r) === k)]).filter(([, g]) => g.length) : [];
@@ -646,9 +753,100 @@
       c.addEventListener("click", () => showRecipe(c.dataset.id)));
   }
 
+  // ---------- Rendering: friends' feed ----------
+  // Posts newer than the last visit are marked, and counted on the feed's tab.
+  const feedSeenKey = () => `pistachio-kitchen-feed-seen-${(Cloud.getCurrentUser() || Cloud.rememberedUser() || {}).uid}`;
+  const feedSeen = () => Number(localStorage.getItem(feedSeenKey())) || 0;
+  let feedSeenBefore = null; // what "new" is measured from while the feed is open
+
+  function timeAgo(ms) {
+    const minutes = Math.floor((Date.now() - ms) / 60000);
+    if (minutes < 1) return "just now";
+    if (minutes < 60) return `${minutes} min ago`;
+    if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} hr ago`;
+    const days = Math.floor(minutes / (24 * 60));
+    if (days < 7) return `${days} day${days === 1 ? "" : "s"} ago`;
+    const date = new Date(ms);
+    return date.toLocaleDateString(undefined, { month: "short", day: "numeric",
+      year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+  }
+
+  function renderFeed(grid, posts) {
+    if (feedSeenBefore === null) feedSeenBefore = feedSeen();
+    grid.innerHTML = `<div class="feed">${posts.map((r) => {
+      const mine = isMine(r);
+      const name = mine ? "You" : friendName(r.ownerId);
+      const about = r.description || (r.ingredients || []).filter((x) => !/:$/.test(x)).slice(0, 5).join(", ");
+      return `
+        <article class="post">
+          <header class="post-head">
+            <span class="avatar" aria-hidden="true">${esc((mine ? Cloud.getCurrentUser() || Cloud.rememberedUser() : { username: name }).username[0].toUpperCase())}</span>
+            <p>${mine ? "<strong>You</strong>" : `<button type="button" class="post-name" data-person="${esc(r.ownerId)}">${esc(name)}</button>`} posted a recipe
+              <span class="post-when">${esc(timeAgo(r.feedAt))}${!mine && r.feedAt > feedSeenBefore ? ` <b class="post-new">New</b>` : ""}</span></p>
+          </header>
+          ${r.feedNote ? `<p class="post-note">${esc(r.feedNote)}</p>` : ""}
+          <div class="card post-card ch-${chapterOf(r)}" data-id="${esc(r.id)}" tabindex="0" role="button" aria-label="${esc(r.title)}">
+            ${r.image ? `<div class="card-photo"><img src="${esc(r.image)}" loading="lazy" alt="" /></div>` : ""}
+            <div class="post-body">
+              <span class="chapter-label">${esc(chapterName(chapterOf(r)))}</span>
+              <h2 class="card-title">${esc(r.title)}</h2>
+              ${about ? `<p class="post-about">${esc(about)}</p>` : ""}
+            </div>
+          </div>
+        </article>`;
+    }).join("")}</div>`;
+    $$(".card", grid).forEach((c) => c.addEventListener("click", () => showRecipe(c.dataset.id)));
+    $$("[data-person]", grid).forEach((b) => b.onclick = () => showFriend(b.dataset.person));
+    const newest = Math.max(0, ...posts.filter((r) => !isMine(r)).map((r) => r.feedAt));
+    if (newest > feedSeen()) {
+      try { localStorage.setItem(feedSeenKey(), newest); } catch { /* stays marked as new */ }
+    }
+  }
+
+  // ---------- Posting to friends ----------
+  let postingId = null;
+
+  function openPost(r) {
+    if (!cloudReady()) return;
+    const posted = isPosted(r);
+    postingId = r.id;
+    $("#postTitle").textContent = posted ? "In your friends' feed" : "Post to friends";
+    $("#postAbout").innerHTML = `<strong>${esc(r.title)}</strong> ${posted ? `was posted ${esc(timeAgo(r.feedAt))}.`
+      : `will show up in your friends' feed.${(r.visibility || "private") === "private" ? " It's private now, so posting it also lets your friends see it." : ""}`}`;
+    $("#f-post-note").value = posted ? r.feedNote || "" : "";
+    $("#removePost").hidden = !posted;
+    $("#submitPost").textContent = posted ? "Save note" : "Post to feed";
+    openModal("postModal", closePost);
+  }
+  function closePost() { postingId = null; closeModal("postModal"); }
+
+  async function savePost(fields, done) {
+    const buttons = $$("#postForm .modal-foot button");
+    buttons.forEach((b) => (b.disabled = true));
+    try {
+      const result = await settle(Cloud.saveRecipe({ id: postingId, ...fields }));
+      closePost();
+      toast(result === "queued" ? "Saved on this device. It will sync when you're connected." : done);
+    } catch (err) {
+      console.error(err);
+      toast("Couldn't update the feed. Please try again.");
+    } finally {
+      buttons.forEach((b) => (b.disabled = false));
+    }
+  }
+
+  function submitPost(e) {
+    e.preventDefault();
+    const r = recipes.find((x) => x.id === postingId);
+    if (!r) { closePost(); return; }
+    const feedNote = $("#f-post-note").value.trim();
+    if (isPosted(r)) savePost({ feedNote }, "Note saved");
+    else savePost({ feedNote, feedAt: Date.now(), visibility: r.visibility === "public" ? "public" : "friends" }, "Posted to your friends' feed");
+  }
+
   // ---------- Rendering: single recipe ----------
   function showRecipe(id) {
-    pushView({ view: "recipe", id }, `#recipe=${encodeURIComponent(id)}`);
+    pushView({ view: "recipe", id, person }, `#recipe=${encodeURIComponent(id)}`);
     viewingId = id;
     viewMode = "card";
     renderRecipeView();
@@ -662,32 +860,50 @@
   }
 
   function renderRecipeView({ keepScroll = false } = {}) {
-    const r = recipes.find(x => x.id === viewingId);
+    const r = findRecipe(viewingId);
     if (!r) return;
+    const mine = isMine(r);
     const view = $("#recipeView");
+    const from = person ? `${friendName(person)}'s recipes` : hasAccount() ? SCOPES[scope] : "All recipes";
 
     view.innerHTML = `
       <div class="page-bar">
-        <button class="back-link" id="backBtn">${icon("back")} All recipes</button>
+        <button class="back-link" id="backBtn">${icon("back")} ${esc(from)}</button>
         <div class="view-switch" id="viewSwitch">
           <button data-mode="card" class="${viewMode === "card" ? "active" : ""}">Full recipe</button>
           <button data-mode="index" class="${viewMode === "index" ? "active" : ""}">Index card</button>
         </div>
       </div>
+      ${mine ? "" : `<p class="shared-by">${icon("friends")}<span>Shared with you by <button type="button" class="cook" id="ownerBtn">${esc(friendName(r.ownerId))}</button>${
+        isPosted(r) && r.feedNote ? `<span class="shared-note">${esc(r.feedNote)}</span>` : ""}</span></p>`}
       <div id="recipeBody"></div>
     `;
 
     $("#recipeBody").innerHTML = viewMode === "index" ? recipeIndexCardHtml(r) : recipeCardHtml(r, { linked: true });
-    $$("#recipeBody [data-chapter]").forEach((b) => b.onclick = () => showOnly({ chapter: b.dataset.chapter }));
-    $$("#recipeBody [data-tag]").forEach((b) => b.onclick = () => showOnly({ tag: b.dataset.tag }));
-    $$("#recipeBody [data-cook]").forEach((b) => b.onclick = () => showOnly({ cook: b.dataset.cook }));
+    if (!mine) {
+      $("#ownerBtn").onclick = () => showFriend(r.ownerId);
+      // Friends can look, cook, print and copy. Collections stay with the owner
+      // too: only they may write the count a shared collection keeps on a recipe.
+      $$("#editBtn, #deleteBtn, #addToCollectionBtn", view).forEach((b) => b.remove());
+    }
+    // Chapters, tags and cooks lead to a shelf that holds this recipe too.
+    const narrow = (to) => { if (hasAccount() && (!mine || scope === "feed")) setScope("all"); showOnly(to); };
+    $$("#recipeBody [data-chapter]").forEach((b) => b.onclick = () => narrow({ chapter: b.dataset.chapter }));
+    $$("#recipeBody [data-tag]").forEach((b) => b.onclick = () => narrow({ tag: b.dataset.tag }));
+    $$("#recipeBody [data-cook]").forEach((b) => b.onclick = () => narrow({ cook: b.dataset.cook }));
+    const postBtn = $("#postBtn");
+    if (postBtn) {
+      postBtn.hidden = !mine || !hasAccount();
+      postBtn.innerHTML = isPosted(r) ? `${icon("check")} In friends' feed` : `${icon("friends")} Post to friends`;
+      postBtn.onclick = () => openPost(r);
+    }
 
     showPage();
     if (!keepScroll) window.scrollTo({ top: 0, behavior: "instant" });
     if (viewMode === "card") bindCooking(r.id);
     else setCooking(false);
 
-    $("#backBtn").onclick = goHome;
+    $("#backBtn").onclick = goBack;
     $$("#viewSwitch button").forEach(b => b.onclick = () => {
       viewMode = b.dataset.mode;
       renderRecipeView();
@@ -805,6 +1021,7 @@
           ${stats.length ? `<div class="recipe-stats">${stats.map(([label, value]) => `<div class="stat"><div class="label">${label}</div><div class="value">${esc(value)}</div></div>`).join("")}</div>` : ""}
           <div class="recipe-actions">
             <button class="btn btn-primary" id="cookBtn" aria-pressed="false">${icon("pot")} Cook mode</button>
+            <button class="btn btn-ghost" id="postBtn" hidden></button>
             <button class="btn btn-ghost" id="shareBtn">${icon("share")} Share</button>
             <button class="btn btn-ghost" id="printBtn">${icon("print")} Print</button>
             <button class="btn btn-ghost" id="addToCollectionBtn">${icon("folder")} Collect</button>
@@ -875,11 +1092,17 @@
     document.body.classList.remove("reading");
     renderFilters();
     renderGrid();
-    window.scrollTo({ top: homeScroll, behavior: "instant" });
+    window.scrollTo({ top: person ? personScroll : homeScroll, behavior: "instant" });
+  }
+
+  function goBack() {
+    if ((history.state || {}).depth) history.back();
+    else goHome();
   }
 
   function goHome() {
     const depth = (history.state || {}).depth || 0;
+    person = "";
     renderHome();
     if (depth && !goingHome) { goingHome = true; history.go(-depth); }
   }
@@ -941,10 +1164,17 @@
       $("#editorTitle").textContent = "Add a Recipe";
       form.visibility.value = shareAll ? "friends" : "private";
     }
+    // A new recipe friends can see is news; older ones are posted on purpose.
+    form.inFeed.checked = id ? isPosted(recipes.find((x) => x.id === id)) : true;
+    showFeedField();
     $("#removeImage").hidden = !form.dataset.image;
     openModal("editorModal", closeEditor);
     savedForm = formState();
     if (!id) setTimeout(() => form.title.focus(), 50);
+  }
+
+  function showFeedField() {
+    $("#feedField").hidden = !hasAccount() || $("#recipeForm").visibility.value === "private";
   }
 
   // What the form held when it was opened, to notice unsaved typing.
@@ -1026,6 +1256,12 @@
     if (!data.title) { toast("Please add a recipe name"); return; }
 
     const isNew = !editingId;
+    if (cloudMode) {
+      const was = !isNew && isPosted(recipes.find((r) => r.id === editingId) || {});
+      const post = data.visibility !== "private" && form.inFeed.checked;
+      if (post && !was) Object.assign(data, { feedAt: Date.now(), feedNote: "" });
+      else if (!post && was) Object.assign(data, { feedAt: null, feedNote: "" });
+    }
     const id = editingId || uid();
     const button = $("#saveRecipe");
     button.disabled = true;
@@ -1089,7 +1325,7 @@
   }
 
   // Account bookkeeping that must not travel with a backup.
-  function withoutAccountFields({ ownerId, ownerUsername, sharedViaCount, collectionIds, ...recipe }) {
+  function withoutAccountFields({ ownerId, ownerUsername, sharedViaCount, collectionIds, feedAt, feedNote, ...recipe }) {
     return recipe;
   }
   const sameRecipe = (r) => JSON.stringify([r.title, r.ingredients || [], r.steps || []]);
@@ -1209,7 +1445,10 @@
     if (unsubFriends) unsubFriends();
     if (unsubRequests) unsubRequests();
     unsubFriends = Cloud.watchFriends(
-      (friends) => { friendsCache = friends; renderFriendsList(); },
+      (friends) => {
+        redrawAfter(() => { friendsCache = friends; friendsKnown = true; stockShelves(); });
+        renderFriendsList();
+      },
       (err) => console.error(err)
     );
     unsubRequests = Cloud.watchIncomingRequests(
@@ -1247,17 +1486,67 @@
     }
   }
 
+  // Keeps one live copy of each friend's shared recipes, which Firestore also
+  // stores for offline use.
+  function stockShelves() {
+    shelves.forEach((shelf, uid) => {
+      if (friendsCache.some((f) => f.uid === uid)) return;
+      shelf.stop();
+      shelves.delete(uid);
+    });
+    friendsCache.forEach((f) => { if (!shelves.has(f.uid)) watchShelf(f.uid); });
+  }
+
+  function watchShelf(uid) {
+    let retries = 0, timer = null, unsubscribe = () => {};
+    const shelf = { recipes: [], loaded: false, stop: () => { clearTimeout(timer); unsubscribe(); } };
+    shelves.set(uid, shelf);
+    const update = (next, loaded) => {
+      if (shelves.get(uid) !== shelf) return;
+      redrawAfter(() => { shelf.recipes = next; shelf.loaded = loaded; });
+      renderFriendsList();
+    };
+    const start = () => {
+      unsubscribe = Cloud.watchFriendRecipes(uid, (list, { fromCache, changed }) => {
+        if (shelf.loaded && !changed) return;
+        update(list, shelf.loaded || list.length > 0 || !fromCache || !navigator.onLine);
+      }, (err) => {
+        console.error(err);
+        update([], true);
+        // A friendship accepted on this device is refused until the server has it.
+        if (retries++ < 3) timer = setTimeout(start, 2000 * retries);
+      });
+    };
+    start();
+  }
+
+  function clearShelves() {
+    shelves.forEach((shelf) => shelf.stop());
+    shelves.clear();
+    friendsCache = [];
+    friendsKnown = false;
+    feedSeenBefore = null;
+    renderFriendsList();
+  }
+
+  function recipeCount(uid) {
+    const { recipes: list, loaded } = shelves.get(uid) || {};
+    if (!loaded) return "See recipes";
+    return list.length ? `See ${list.length} recipe${list.length === 1 ? "" : "s"}` : "Nothing shared yet";
+  }
+
   function renderFriendsList() {
     const list = $("#friendsList");
     if (!list) return;
     list.innerHTML = friendsCache.length
       ? friendsCache.map((f) => `
           <li>
-            <span class="friend-name" data-uid="${esc(f.uid)}">${esc(f.username)}</span>
+            <strong>${esc(f.username)}</strong>
+            <button type="button" class="btn btn-ghost" data-uid="${esc(f.uid)}">${recipeCount(f.uid)}</button>
           </li>`).join("")
       : `<li style="color:var(--ink-soft);">No friends yet — add one above.</li>`;
-    $$(".friend-name", list).forEach((el) =>
-      el.addEventListener("click", () => showFriendProfile(el.dataset.uid, el.textContent)));
+    $$("[data-uid]", list).forEach((el) =>
+      el.addEventListener("click", () => { closeFriendsModal(); showFriend(el.dataset.uid); }));
   }
 
   function renderFriendRequests(requests) {
@@ -1475,68 +1764,15 @@
     }));
   }
 
-  // ---------- Friend profile page ----------
-  function showFriendProfile(uid, username) {
-    closeFriendsModal();
-    pushView({ view: "friend", uid, username });
-    renderFriendProfile(uid, username);
-  }
-
-  async function renderFriendProfile(uid, username) {
-    viewingId = null;
-    setCooking(false);
-    let friendRecipes;
-    try {
-      friendRecipes = await Cloud.fetchFriendRecipes(uid);
-    } catch (err) {
-      console.error(err);
-      toast("Couldn't load those recipes. Check your connection.");
-      goHome();
-      return;
-    }
-    if ((history.state || {}).view !== "friend") return; // moved on while loading
-    const view = $("#recipeView");
-    view.innerHTML = `
-      <button class="back-link" id="backBtn">${icon("back")} All recipes</button>
-      <div class="grid-head">
-        <h1>${esc(username)}'s Recipes</h1>
-        <p class="grid-count">${friendRecipes.length} recipe${friendRecipes.length === 1 ? "" : "s"}</p>
-      </div>
-      <div class="recipe-grid" id="friendGrid"></div>
-    `;
-    showPage();
-    $("#backBtn").onclick = goHome;
-
-    const grid = $("#friendGrid");
-    grid.innerHTML = friendRecipes.map(cardHtml).join("") || `<p style="color:var(--ink-soft);">Nothing shared with you yet.</p>`;
-
-    $$(".card", grid).forEach((c) => c.addEventListener("click", () => {
-      const r = friendRecipes.find((x) => x.id === c.dataset.id);
-      showReadOnlyRecipe(r);
-    }));
-    window.scrollTo({ top: 0, behavior: "instant" });
-  }
-
-  function showReadOnlyRecipe(r) {
-    viewingId = null;
-    pushView({ view: "friendRecipe", id: r.id });
-    const view = $("#recipeView");
-    view.innerHTML = `
-      <button class="back-link" id="backBtn">${icon("back")} Back</button>
-      <div id="recipeBody"></div>
-    `;
-    $("#recipeBody").innerHTML = recipeCardHtml(r);
-    // Read-only: strip every owner-only action, including Add to Collection —
-    // a viewer must never be able to add someone else's recipe into their own
-    // collection (the recipe write rule only lets the recipe's actual owner
-    // write the sharedViaCount field that collection membership maintains).
-    const actions = $(".recipe-actions", view);
-    if (actions) actions.querySelectorAll("#editBtn, #deleteBtn, #addToCollectionBtn").forEach((b) => b.remove());
-    $("#printBtn").onclick = () => window.print();
-    $("#shareBtn").onclick = () => shareRecipe(r);
-    bindCooking(r.id);
-    $("#backBtn").onclick = () => history.back();
-    window.scrollTo({ top: 0, behavior: "instant" });
+  // ---------- Friend's page ----------
+  // The ordinary grid, with its chapters, tags and search, on one friend's recipes.
+  function showFriend(uid) {
+    pushView({ view: "friend", person: uid });
+    person = uid;
+    personScroll = 0;
+    activeChapter = activeTag = activeCook = searchTerm = "";
+    $("#searchInput").value = "";
+    renderHome();
   }
 
   // ---------- Install ----------
@@ -1550,7 +1786,17 @@
   function init() {
     $$("[data-icon]").forEach((el) => el.insertAdjacentHTML("afterbegin", icon(el.dataset.icon)));
     $("#addRecipeBtn").onclick = () => openEditor();
-    $("#homeLink").onclick = (e) => { e.preventDefault(); showOnly({}); };
+    $("#homeLink").onclick = (e) => { e.preventDefault(); goHome(); showOnly({}); };
+    $("#personBack").onclick = goBack;
+    $("#scopeSwitch").addEventListener("click", (e) => {
+      const button = e.target.closest("[data-scope]");
+      if (button) openScope(button.dataset.scope);
+    });
+    $("#people").addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-person]");
+      if (chip) showFriend(chip.dataset.person);
+    });
+    $("#f-visibility").addEventListener("change", showFeedField);
     $("#closeEditor").onclick = closeEditor;
     $("#cancelEditor").onclick = closeEditor;
     $("#recipeForm").addEventListener("submit", submitForm);
@@ -1566,12 +1812,15 @@
 
     $("#searchInput").addEventListener("input", (e) => {
       searchTerm = e.target.value.trim();
+      if (!$("#recipeView").hidden) goHome();
+      // The feed only holds posts, and people search for any recipe.
+      const leaveFeed = searchTerm && !person && currentScope() === "feed";
+      if (leaveFeed) setScope("all");
       // Search the whole book, not only the open tab.
-      if (searchTerm && (activeChapter || activeTag || activeCook)) {
+      if (searchTerm && (leaveFeed || activeChapter || activeTag || activeCook)) {
         activeChapter = activeTag = activeCook = "";
         renderFilters();
       }
-      if (!$("#recipeView").hidden) goHome();
       renderGrid();
     });
 
@@ -1626,6 +1875,11 @@
     $("#addFriendForm").addEventListener("submit", submitAddFriend);
     $("#shareAllToggle").addEventListener("change", changeShareAll);
     $("#friendsModal").addEventListener("click", (e) => { if (e.target.id === "friendsModal") closeFriendsModal(); });
+
+    $("#closePostModal").onclick = closePost;
+    $("#postForm").addEventListener("submit", submitPost);
+    $("#removePost").onclick = () => savePost({ feedAt: null, feedNote: "" }, "Out of the feed. Friends can still see the recipe.");
+    $("#postModal").addEventListener("click", (e) => { if (e.target.id === "postModal") closePost(); });
 
     $("#closeCollectionsModal").onclick = closeCollectionsModal;
     $("#newCollectionForm").addEventListener("submit", submitNewCollection);

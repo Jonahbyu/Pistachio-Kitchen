@@ -62,10 +62,13 @@
   <main class="wrap" id="app">
     <!-- ===== Recipe grid (home) ===== -->
     <section id="gridView">
+      <button class="back-link" id="personBack" hidden></button>
+      <div class="view-switch scope-switch" id="scopeSwitch" role="group" aria-label="Which recipes to show" hidden></div>
       <div class="grid-head">
         <h1 id="gridTitle">All Recipes</h1>
         <p class="grid-count" id="gridCount"></p>
       </div>
+      <div class="refine" id="people" hidden></div>
       <div class="refine" id="refine" hidden></div>
       <div id="recipeGrid"></div>
       <div class="empty-state" id="emptyState" hidden></div>
@@ -135,6 +138,10 @@
             <option value="friends">Friends: me and my friends</option>
             <option value="public">Public: anyone</option>
           </select>
+          <label class="check-line" id="feedField" hidden>
+            <input type="checkbox" id="f-feed" name="inFeed" />
+            Post it in your friends' feed
+          </label>
         </div>
 
         <div class="field">
@@ -317,6 +324,27 @@
       <div class="modal-body">
         <ul class="friend-list" id="addToCollectionList"></ul>
       </div>
+    </div>
+  </div>
+
+  <!-- ===== Post a recipe to friends' feeds ===== -->
+  <div class="modal-backdrop" id="postModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="postTitle">
+      <div class="modal-head">
+        <h2 id="postTitle">Post to friends</h2>
+        <button class="icon-btn" id="closePostModal" aria-label="Close" data-icon="close"></button>
+      </div>
+      <form id="postForm" class="modal-body">
+        <p id="postAbout" style="margin-top:0;"></p>
+        <div class="field">
+          <label for="f-post-note">Add a note <span class="opt">(optional)</span></label>
+          <textarea id="f-post-note" name="note" rows="2" maxlength="280" placeholder="Made this on Sunday. Double the garlic."></textarea>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost btn-danger" id="removePost" hidden>Take out of the feed</button>
+          <button type="submit" class="btn btn-primary" id="submitPost">Post to feed</button>
+        </div>
+      </form>
     </div>
   </div>
 
