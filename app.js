@@ -13,11 +13,70 @@
   let cloudMode = !!(window.Cloud && Cloud.ready() && Cloud.rememberedUser());
   let recipesLoaded = !cloudMode;
   let recipes = cloudMode ? [] : load();
-  let activeTag = "All";
+  let activeChapter = ""; // "" is every chapter
+  let activeTag = "";
+  let activeCook = "";
   let searchTerm = "";
   let editingId = null;
   let viewingId = null;
   let viewMode = "card"; // "card" | "index"
+
+  // ---------- Icons ----------
+  const ICONS = {
+    search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    more: '<path d="M5.5 12h.01M12 12h.01M18.5 12h.01" stroke-width="3"/>',
+    close: '<path d="m6 6 12 12M18 6 6 18"/>',
+    back: '<path d="M19 12H5m6-6-6 6 6 6"/>',
+    account: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.6-4 3.4-6 7-6s6.400 2 7 6"/>',
+    friends: '<circle cx="9" cy="8.500" r="3"/><path d="M3.500 19c.4-3.400 2.600-5.200 5.500-5.200s5.100 1.800 5.500 5.200M15.500 5.800a3 3 0 0 1 0 5.400M17 14.200c2 .6 3.200 2.300 3.500 4.800"/>',
+    folder: '<path d="M3.500 7a1.500 1.500 0 0 1 1.500-1.500h4l2 2.500h8A1.500 1.500 0 0 1 20.500 9.500v8A1.500 1.500 0 0 1 19 19H5a1.500 1.500 0 0 1-1.500-1.500z"/>',
+    phone: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M12 7.500v6m-2.500-2.300 2.500 2.500 2.500-2.500"/>',
+    download: '<path d="M12 4v11m-4.500-4.200L12 15.300l4.500-4.500M5 19.500h14"/>',
+    upload: '<path d="M12 15.500v-11M7.500 8.700 12 4.200l4.500 4.500M5 19.500h14"/>',
+    trash: '<path d="M4.500 7h15M9.500 7V4.500h5V7M6.500 7l.8 12.500h9.400L17.500 7M10.300 10.500v5.500M13.700 10.500v5.500"/>',
+    print: '<path d="M7 9V4h10v5M7 17H4.500v-6.500A1.500 1.500 0 0 1 6 9h12a1.500 1.500 0 0 1 1.500 1.500V17H17"/><path d="M7 14h10v6H7z"/>',
+    share: '<path d="M12 14.500V4M8.300 7.300 12 3.600l3.700 3.700M7.500 11H5.500v9.500h13V11h-2"/>',
+    edit: '<path d="m4.500 19.500.9-4L16 4.900a1.700 1.700 0 0 1 2.400 0l.7.7a1.700 1.700 0 0 1 0 2.400L8.500 18.600zM14 7l3 3"/>',
+    pot: '<path d="M5 10.500h14V17a2.500 2.500 0 0 1-2.500 2.500h-9A2.500 2.500 0 0 1 5 17zM2.500 12.500H5M19 12.500h2.500M9.500 7.500c-1-1.300 1-2 0-3.500M14.500 7.500c-1-1.300 1-2 0-3.500"/>',
+    check: '<path d="m5 12.500 4.500 4.500L19 7.500"/>',
+    clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7.500V12l3 2"/>',
+    lock: '<rect x="5.500" y="10.500" width="13" height="9.500" rx="2"/><path d="M8.500 10.500V8a3.500 3.500 0 0 1 7 0v2.500"/>',
+    globe: '<circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c5 5 5 11 0 16M12 4c-5 5-5 11 0 16"/>',
+    cloud: '<path d="M7 18.500a4 4 0 0 1-.5-8 5.500 5.500 0 0 1 10.600-1A4.500 4.500 0 0 1 17 18.500z"/>',
+    offline: '<path d="M7 18.500a4 4 0 0 1-.5-8 5.500 5.500 0 0 1 1.700-3M11.500 6.600a5.500 5.500 0 0 1 5.600 2.900 4.500 4.500 0 0 1 2.300 7.500M4 4l16 16"/>',
+    sync: '<path d="M19 11a7 7 0 0 0-12.500-3.500L4.500 10M4.500 5.500V10H9M5 13a7 7 0 0 0 12.500 3.500l2-2.500M19.500 18.500V14H15"/>',
+    alert: '<path d="M12 4 2.800 19.500h18.400zM12 10v4.500M12 17h.01"/>',
+    book: '<path d="M12 6.500C10 5 7 4.500 3.500 4.800v13.400C7 18 10 18.500 12 20c2-1.500 5-2 8.500-1.800V4.800C17 4.500 14 5 12 6.500zM12 6.500V20"/>',
+  };
+  const icon = (name) =>
+    `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+
+  // ---------- Chapters ----------
+  // The chapters of the family's printed cookbook. A recipe's tags decide its
+  // chapter, first match wins, so new recipes file themselves.
+  const CHAPTERS = [
+    { key: "starters", name: "Appetizers & Beverages", tags: ["appetizer", "beverage", "drink"] },
+    { key: "soups", name: "Soups & Salads", tags: ["soup", "salad"], unless: ["dessert"] },
+    { key: "sides", name: "Vegetables & Side Dishes", tags: ["side dish", "side", "vegetable"] },
+    { key: "mains", name: "Main Dishes", tags: ["main dish", "main", "dinner", "lunch", "supper"] },
+    { key: "desserts", name: "Desserts", tags: ["dessert", "frosting", "candy", "cookie", "cake", "pie"], },
+    { key: "breads", name: "Breads & Breakfasts", tags: ["bread", "breakfast", "brunch"] },
+    { key: "starters", name: "Appetizers & Beverages", tags: ["snack"] },
+    { key: "misc", name: "Miscellaneous", tags: [] },
+  ];
+  const CHAPTER_ORDER = ["starters", "soups", "sides", "mains", "breads", "desserts", "misc"];
+  const chapterName = (key) => CHAPTERS.find((c) => c.key === key).name;
+
+  function chapterOf(r) {
+    const tags = (r.tags || []).map((t) => String(t).trim().toLowerCase());
+    const has = (word) => tags.some((t) => t === word || t === `${word}s` || t === `${word}es`);
+    const found = CHAPTERS.find((c) => c.tags.some(has) && !(c.unless || []).some(has));
+    return (found || { key: "misc" }).key;
+  }
+
+  // "Krissy Campbell, Jo Garbini" is two cooks.
+  const cooksOf = (r) => String(r.source || "").split(",").map((c) => c.trim()).filter(Boolean);
 
   // ---------- Storage ----------
   function load() {
@@ -81,8 +140,8 @@
     if (!state) { el.hidden = true; return; }
     el.hidden = false;
     el.dataset.state = state;
-    const icons = { syncing: "🔄", synced: "☁️", error: "⚠️", offline: "📴", "signed-out": "🔒" };
-    el.innerHTML = `<span aria-hidden="true">${icons[state] || ""}</span> <span class="sync-label">${esc(label)}</span>`;
+    const icons = { syncing: "sync", synced: "cloud", error: "alert", offline: "offline", "signed-out": "account" };
+    el.innerHTML = `${icon(icons[state])} <span class="sync-label">${esc(label)}</span>`;
     el.title = label;
     el.setAttribute("aria-label", label);
   }
@@ -235,7 +294,7 @@
     try {
       await Cloud.completeProfile(username);
       closeAccountSettings();
-      toast("Account setup complete 🌱");
+      toast("Account setup complete");
     } catch (e2) {
       err.textContent = e2.message;
       err.hidden = false;
@@ -283,7 +342,7 @@
     try {
       await Cloud.changeUsername(username);
       showChangeUsername(false);
-      toast(`You're now ${username} 🌱`);
+      toast(`You're now ${username}`);
     } catch (e2) {
       err.textContent = e2.message;
       err.hidden = false;
@@ -331,10 +390,10 @@
           return;
         }
         await Cloud.signUp({ email, password, username });
-        toast("Account created 🌱");
+        toast("Account created");
       } else {
         await Cloud.signIn({ email, password });
-        toast("Signed in ✅");
+        toast("Signed in");
       }
       closeAccountSettings();
     } catch (err) {
@@ -440,27 +499,48 @@
   }
 
   // ---------- Rendering: grid ----------
-  function allTags() {
-    const set = new Set();
-    recipes.forEach(r => (r.tags || []).forEach(t => set.add(t)));
-    return [...set].sort((a, b) => a.localeCompare(b));
+  // Tags worth offering inside the open chapter: shared by at least two of its
+  // recipes, but not by all of them.
+  function chapterTags() {
+    const inside = recipes.filter((r) => chapterOf(r) === activeChapter);
+    const counts = new Map();
+    inside.forEach((r) => new Set(r.tags || []).forEach((t) => counts.set(t, (counts.get(t) || 0) + 1)));
+    const own = CHAPTERS.filter((c) => c.key === activeChapter).flatMap((c) => c.tags);
+    return [...counts].filter(([t, n]) => n > 1 && n < inside.length &&
+      (own.length > 1 && activeChapter === "soups" || !own.includes(t.toLowerCase())))
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t]) => t);
   }
 
   function renderFilters() {
+    const used = new Set(recipes.map(chapterOf));
+    if (activeChapter && !used.has(activeChapter)) activeChapter = "";
     const bar = $("#tagFilters");
-    const tags = ["All", ...allTags()];
-    bar.innerHTML = tags.map(t =>
-      `<button class="chip ${t === activeTag ? "active" : ""}" data-tag="${esc(t)}">${esc(t)}</button>`
+    bar.innerHTML = ["", ...CHAPTER_ORDER.filter((k) => used.has(k))].map((k) =>
+      `<button class="tab ch-${k || "all"}" data-chapter="${k}" aria-pressed="${k === activeChapter}">${k ? esc(chapterName(k)) : "All"}</button>`
     ).join("");
-    // hide filter bar entirely if there are no custom tags
-    $("#filterbar").style.display = allTags().length && !$("#gridView").hidden ? "" : "none";
+    // Tabs would be noise in a cookbook that has only one chapter so far.
+    $("#filterbar").style.display = used.size > 1 && !$("#gridView").hidden ? "" : "none";
+    const open = $('.tab[aria-pressed="true"]', bar);
+    if (open) bar.scrollLeft = open.offsetLeft - (bar.clientWidth - open.offsetWidth) / 2;
+  }
+
+  // Shows the grid narrowed to one thing, from a tag or a cook's name.
+  function showOnly({ chapter = "", tag = "", cook = "" }) {
+    activeChapter = chapter;
+    activeTag = tag;
+    activeCook = cook;
+    searchTerm = "";
+    $("#searchInput").value = "";
+    homeScroll = 0;
+    goHome();
   }
 
   function filtered() {
     const term = searchTerm.toLowerCase();
     return recipes.filter(r => {
-      const tagOk = activeTag === "All" || (r.tags || []).includes(activeTag);
-      if (!tagOk) return false;
+      if (activeChapter && chapterOf(r) !== activeChapter) return false;
+      if (activeTag && !(r.tags || []).includes(activeTag)) return false;
+      if (activeCook && !cooksOf(r).includes(activeCook)) return false;
       if (!term) return true;
       const hay = [r.title, r.description, (r.tags || []).join(" "),
         (r.ingredients || []).join(" "), r.source].join(" ").toLowerCase();
@@ -468,30 +548,63 @@
     });
   }
 
+  function cardHtml(r) {
+    const cooks = cooksOf(r).join(", ");
+    const seenBy = { friends: ["friends", "Friends can see this"], public: ["globe", "Anyone can see this"] }[r.visibility];
+    const meta = [
+      r.cookTime || r.prepTime ? `<span>${icon("clock")}${esc(r.cookTime || r.prepTime)}</span>` : "",
+      seenBy ? `<span title="${seenBy[1]}">${icon(seenBy[0])}<span class="sr-only">${seenBy[1]}</span></span>` : "",
+    ].join("");
+    return `
+      <article class="card ch-${chapterOf(r)}" data-id="${esc(r.id)}" tabindex="0" role="button" aria-label="${esc(r.title)}">
+        ${r.image ? `<div class="card-photo"><img src="${esc(r.image)}" loading="lazy" alt="" /></div>` : ""}
+        <div class="card-body">
+          <h3 class="card-title">${esc(r.title)}</h3>
+          <div class="card-foot">
+            ${cooks ? `<p class="card-from"><span>from</span> ${esc(cooks)}</p>` : `<p class="card-desc">${esc(r.description)}</p>`}
+            ${meta ? `<div class="card-meta">${meta}</div>` : ""}
+          </div>
+        </div>
+      </article>`;
+  }
+
   function renderGrid() {
     const grid = $("#recipeGrid");
     const empty = $("#emptyState");
     const list = filtered();
 
+    const narrowed = activeTag || activeCook;
     $("#gridTitle").textContent =
       searchTerm ? `Results for “${searchTerm}”` :
-      activeTag === "All" ? "All Recipes" : activeTag;
-    $("#gridCount").textContent =
-      recipes.length ? `${list.length} recipe${list.length === 1 ? "" : "s"}` : "";
+      activeCook ? `From ${activeCook}` :
+      activeChapter ? chapterName(activeChapter) :
+      activeTag || "All Recipes";
+    const cooks = new Set(recipes.flatMap(cooksOf)).size;
+    $("#gridCount").textContent = !recipes.length ? "" :
+      `${list.length} recipe${list.length === 1 ? "" : "s"}` +
+      (cooks > 1 && list.length === recipes.length ? ` from ${cooks} cooks` : "");
+
+    const refine = $("#refine");
+    const chips = activeChapter && !searchTerm ? chapterTags() : [];
+    if (activeTag && !chips.includes(activeTag)) chips.unshift(activeTag);
+    refine.innerHTML = chips.map((t) =>
+      `<button class="chip" data-tag="${esc(t)}" aria-pressed="${t === activeTag}">${esc(t)}${t === activeTag ? icon("close") : ""}</button>`).join("") +
+      (narrowed && !activeChapter ? `<button class="chip" data-tag="">Show all recipes</button>` : "");
+    refine.hidden = !refine.innerHTML || !recipes.length;
 
     if (!recipes.length) {
       grid.innerHTML = "";
       empty.hidden = false;
       if (!recipesLoaded) {
         empty.innerHTML = navigator.onLine
-          ? `<div class="emoji">🌿</div><h2>Getting your recipes…</h2>`
-          : `<div class="emoji">📴</div><h2>You're offline</h2>
+          ? `<div class="empty-icon">${icon("book")}</div><h2>Getting your recipes…</h2>`
+          : `<div class="empty-icon">${icon("offline")}</div><h2>You're offline</h2>
              <p>Your recipes will show up here once you're connected. After that they work offline too.</p>`;
         return;
       }
       const canSignIn = !cloudMode && window.Cloud && Cloud.ready();
       empty.innerHTML = `
-        <div class="emoji">🌱</div>
+        <div class="empty-icon">${icon("book")}</div>
         <h2>Your cookbook is empty</h2>
         <p>${canSignIn ? "Sign in to see your recipes, or add one on this device." : "Add your first recipe to get started."}</p>
         <div class="actions">
@@ -507,31 +620,25 @@
       grid.innerHTML = "";
       empty.hidden = false;
       empty.innerHTML = `
-        <div class="emoji">🔍</div>
+        <div class="empty-icon">${icon("search")}</div>
         <h2>No matches</h2>
         <p>Try a different search or clear the filter.</p>
         <div class="actions"><button class="btn btn-ghost" id="clearFilters">Clear filters</button></div>`;
-      $("#clearFilters").onclick = () => { searchTerm = ""; activeTag = "All"; $("#searchInput").value = ""; renderFilters(); renderGrid(); };
+      $("#clearFilters").onclick = () => showOnly({});
       return;
     }
 
     empty.hidden = true;
-    grid.innerHTML = list.map(r => `
-      <article class="card" data-id="${esc(r.id)}" tabindex="0" role="button" aria-label="${esc(r.title)}">
-        <div class="card-photo${r.image ? "" : " no-photo"}">
-          ${r.image ? `<img src="${esc(r.image)}" loading="lazy" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}
-        </div>
-        <div class="card-body">
-          <h3 class="card-title">${esc(r.title)}</h3>
-          ${r.description ? `<p class="card-desc">${esc(r.description)}</p>` : ""}
-          ${(r.tags || []).length ? `<div class="card-tags">${r.tags.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
-          <span class="visibility-badge visibility-${esc(r.visibility || "private")}">${{ private: "🔒 Private", friends: "👥 Friends", public: "🌍 Public" }[r.visibility] || "🔒 Private"}</span>
-          <div class="card-meta">
-            ${r.prepTime ? `<span>⏱️ ${esc(r.prepTime)}</span>` : ""}
-            ${r.servings ? `<span>🍽️ ${esc(r.servings)}</span>` : ""}
-          </div>
-        </div>
-      </article>`).join("");
+    // The full cookbook reads chapter by chapter; anything narrower is one list.
+    const whole = !searchTerm && !activeChapter && !narrowed;
+    const groups = whole ? CHAPTER_ORDER.map((k) => [k, list.filter((r) => chapterOf(r) === k)]).filter(([, g]) => g.length) : [];
+    grid.innerHTML = groups.length > 1
+      ? groups.map(([k, group]) => `
+        <section class="chapter ch-${k}">
+          <h2 class="chapter-title">${esc(chapterName(k))} <span>${group.length}</span></h2>
+          <div class="recipe-grid">${group.map(cardHtml).join("")}</div>
+        </section>`).join("")
+      : `<div class="recipe-grid">${list.map(cardHtml).join("")}</div>`;
 
     $$(".card", grid).forEach(c =>
       c.addEventListener("click", () => showRecipe(c.dataset.id)));
@@ -558,15 +665,20 @@
     const view = $("#recipeView");
 
     view.innerHTML = `
-      <button class="back-link" id="backBtn">← Back to all recipes</button>
-      <div class="view-switch" id="viewSwitch" style="margin-bottom:20px">
-        <button data-mode="card" class="${viewMode === "card" ? "active" : ""}">Card view</button>
-        <button data-mode="index" class="${viewMode === "index" ? "active" : ""}">Index card view</button>
+      <div class="page-bar">
+        <button class="back-link" id="backBtn">${icon("back")} All recipes</button>
+        <div class="view-switch" id="viewSwitch">
+          <button data-mode="card" class="${viewMode === "card" ? "active" : ""}">Full recipe</button>
+          <button data-mode="index" class="${viewMode === "index" ? "active" : ""}">Index card</button>
+        </div>
       </div>
       <div id="recipeBody"></div>
     `;
 
-    $("#recipeBody").innerHTML = viewMode === "index" ? recipeIndexCardHtml(r) : recipeCardHtml(r);
+    $("#recipeBody").innerHTML = viewMode === "index" ? recipeIndexCardHtml(r) : recipeCardHtml(r, { linked: true });
+    $$("#recipeBody [data-chapter]").forEach((b) => b.onclick = () => showOnly({ chapter: b.dataset.chapter }));
+    $$("#recipeBody [data-tag]").forEach((b) => b.onclick = () => showOnly({ tag: b.dataset.tag }));
+    $$("#recipeBody [data-cook]").forEach((b) => b.onclick = () => showOnly({ cook: b.dataset.cook }));
 
     showPage();
     if (!keepScroll) window.scrollTo({ top: 0, behavior: "instant" });
@@ -650,7 +762,7 @@
     document.body.classList.toggle("cooking", on);
     const btn = $("#cookBtn");
     if (btn) {
-      btn.textContent = on ? "✓ Done cooking" : "👩‍🍳 Cook mode";
+      btn.innerHTML = on ? `${icon("check")} Done cooking` : `${icon("pot")} Cook mode`;
       btn.setAttribute("aria-pressed", String(on));
     }
     if (on) keepScreenOn();
@@ -661,30 +773,41 @@
     if (document.visibilityState === "visible" && document.body.classList.contains("cooking")) keepScreenOn();
   });
 
-  function recipeCardHtml(r) {
-    const tick = (key, text) =>
-      `<li class="tickable" data-tick="${key}" role="checkbox" aria-checked="false" tabindex="0"><span>${esc(text)}</span></li>`;
+  // Sets the amount apart from the ingredient, so it can be read at a glance.
+  const AMOUNT = /^[\d¼½¾⅓⅔⅛⅜⅝⅞][\d¼½¾⅓⅔⅛⅜⅝⅞\s./–-]*(?:(?:to|or)\s[\d¼½¾⅓⅔⅛⅜⅝⅞][\d¼½¾⅓⅔⅛⅜⅝⅞\s./–-]*)?(?:(?:cups?|tbsp?|tsp|teaspoons?|tablespoons?|oz|ounces?|lbs?|pounds?|cloves?|cans?|sticks?|cubes?|packages?|packets?|quarts?|gallons?|g|ml)\b\.?)?/i;
+  function ingredientHtml(text) {
+    const amount = (String(text).match(AMOUNT) || [""])[0].trimEnd();
+    return amount ? `<b>${esc(amount)}</b>${esc(text.slice(amount.length))}` : esc(text);
+  }
+
+  // linked: chapter, tags and cooks lead back into this cookbook. Off when
+  // showing somebody else's recipe.
+  function recipeCardHtml(r, { linked = false } = {}) {
+    const tick = (key, html) =>
+      `<li class="tickable" data-tick="${key}" role="checkbox" aria-checked="false" tabindex="0"><span>${html}</span></li>`;
+    const link = (kind, value, label, cls) => linked
+      ? `<button class="${cls}" data-${kind}="${esc(value)}">${esc(label)}</button>`
+      : `<span class="${cls}">${esc(label)}</span>`;
+    const chapter = chapterOf(r);
+    const cooks = cooksOf(r);
+    const stats = [["Prep", r.prepTime], ["Cook", r.cookTime], ["Serves", r.servings]].filter(([, v]) => v);
     return `
-      <div class="recipe-top">
-        <div class="recipe-hero${r.image ? "" : " no-photo"}">
-          ${r.image ? `<img src="${esc(r.image)}" loading="lazy" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}
-        </div>
+      <div class="sheet ch-${chapter}">
+      <div class="recipe-top${r.image ? "" : " no-photo"}">
+        ${r.image ? `<div class="recipe-hero"><img src="${esc(r.image)}" alt="${esc(r.title)}" /></div>` : ""}
         <div class="recipe-headline">
-          ${(r.tags || []).length ? `<div class="card-tags" style="margin-bottom:12px">${r.tags.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
-          <h1>${esc(r.title)}${r.source ? ` <span style="font-size:16px;font-weight:400;color:var(--ink-soft)">(${esc(r.source)})</span>` : ""}</h1>
+          ${link("chapter", chapter, chapterName(chapter), "chapter-label")}
+          <h1>${esc(r.title)}</h1>
+          ${cooks.length ? `<p class="from-kitchen">From the kitchen of ${cooks.map((c) => link("cook", c, c, "cook")).join(cooks.length > 2 ? ", " : " & ")}</p>` : ""}
           ${r.description ? `<p class="desc">${esc(r.description)}</p>` : ""}
-          ${r.prepTime || r.cookTime || r.servings ? `<div class="recipe-stats">
-            ${r.prepTime ? `<div class="stat"><div class="label">Prep</div><div class="value">${esc(r.prepTime)}</div></div>` : ""}
-            ${r.cookTime ? `<div class="stat"><div class="label">Cook</div><div class="value">${esc(r.cookTime)}</div></div>` : ""}
-            ${r.servings ? `<div class="stat"><div class="label">Serves</div><div class="value">${esc(r.servings)}</div></div>` : ""}
-          </div>` : ""}
+          ${stats.length ? `<div class="recipe-stats">${stats.map(([label, value]) => `<div class="stat"><div class="label">${label}</div><div class="value">${esc(value)}</div></div>`).join("")}</div>` : ""}
           <div class="recipe-actions">
-            <button class="btn btn-primary" id="cookBtn" aria-pressed="false">👩‍🍳 Cook mode</button>
-            <button class="btn btn-ghost" id="printBtn">🖨️ Print</button>
-            <button class="btn btn-ghost" id="shareBtn">🔗 Share</button>
-            <button class="btn btn-ghost" id="addToCollectionBtn">📁 Add to Collection</button>
-            <button class="btn btn-ghost" id="editBtn">✏️ Edit</button>
-            <button class="btn btn-ghost" id="deleteBtn">🗑️ Delete</button>
+            <button class="btn btn-primary" id="cookBtn" aria-pressed="false">${icon("pot")} Cook mode</button>
+            <button class="btn btn-ghost" id="shareBtn">${icon("share")} Share</button>
+            <button class="btn btn-ghost" id="printBtn">${icon("print")} Print</button>
+            <button class="btn btn-ghost" id="addToCollectionBtn">${icon("folder")} Collect</button>
+            <button class="btn btn-ghost" id="editBtn">${icon("edit")} Edit</button>
+            <button class="btn btn-ghost btn-danger" id="deleteBtn">${icon("trash")} Delete</button>
           </div>
         </div>
       </div>
@@ -692,25 +815,27 @@
         <div>
           <h3>Ingredients</h3>
           <ul class="ingredients-list">
-            ${(r.ingredients || []).map((x, n) => /:$/.test(x) ? `<li class="ingredient-heading">${esc(x)}</li>` : tick(`i${n}`, x)).join("") || "<li>No ingredients listed</li>"}
+            ${(r.ingredients || []).map((x, n) => /:$/.test(x) ? `<li class="ingredient-heading">${esc(x)}</li>` : tick(`i${n}`, ingredientHtml(x))).join("") || "<li>No ingredients listed</li>"}
           </ul>
           <button class="btn btn-ghost btn-inline" id="resetTicks" hidden>Clear ticks</button>
         </div>
         <div>
           <h3>Steps</h3>
           <ol class="steps-list">
-            ${(r.steps || []).map((x, n) => tick(`s${n}`, x)).join("") || "<li>No steps listed</li>"}
+            ${(r.steps || []).map((x, n) => tick(`s${n}`, esc(x))).join("") || "<li>No steps listed</li>"}
           </ol>
         </div>
       </div>
       ${r.notes ? `<div class="recipe-notes"><h3>Notes</h3><p>${esc(r.notes)}</p></div>` : ""}
+      ${(r.tags || []).length ? `<div class="card-tags">${r.tags.map((t) => link("tag", t, t, "tag")).join("")}</div>` : ""}
+      </div>
     `;
   }
 
   function recipeIndexCardHtml(r) {
     const procedure = (r.steps || []).join(" ");
     return `
-      <div class="index-card">
+      <div class="index-card ch-${chapterOf(r)}">
         <div class="ic-head">
           <h1 class="ic-title">${esc(r.title)}</h1>
           ${r.source ? `<span class="ic-source">(${esc(r.source)})</span>` : ""}
@@ -731,10 +856,10 @@
         </div>
         ${r.notes ? `<div class="ic-notes">${esc(r.notes)}</div>` : ""}
         <div class="recipe-actions" style="margin-top:26px">
-          <button class="btn btn-primary" id="printBtn">🖨️ Print</button>
-          <button class="btn btn-ghost" id="shareBtn">🔗 Share</button>
-          <button class="btn btn-ghost" id="editBtn">✏️ Edit</button>
-          <button class="btn btn-ghost" id="deleteBtn">🗑️ Delete</button>
+          <button class="btn btn-primary" id="printBtn">${icon("print")} Print</button>
+          <button class="btn btn-ghost" id="shareBtn">${icon("share")} Share</button>
+          <button class="btn btn-ghost" id="editBtn">${icon("edit")} Edit</button>
+          <button class="btn btn-ghost btn-danger" id="deleteBtn">${icon("trash")} Delete</button>
         </div>
       </div>
     `;
@@ -765,7 +890,7 @@
     }
     try {
       await navigator.clipboard.writeText(text);
-      toast("Recipe copied to clipboard 📋");
+      toast("Recipe copied to clipboard");
     } catch {
       // fallback: download as .txt
       downloadFile(`${r.title}.txt`, text, "text/plain");
@@ -918,7 +1043,7 @@
       if (isNew) { homeScroll = 0; goHome(); }
       else showRecipe(id);
       toast(result === "queued" ? "Saved on this device. It will sync when you're connected."
-        : isNew ? "Recipe saved 🌿" : "Recipe updated ✅");
+        : isNew ? "Recipe saved" : "Recipe updated");
     } catch (err) {
       console.error(err);
       if (!cloudMode) recipes = load(); // drop what could not be stored
@@ -958,7 +1083,7 @@
     if (!recipes.length) { toast("No recipes to back up yet"); return; }
     const stamp = new Date().toISOString().slice(0, 10);
     downloadFile(`pistachio-cookbook-${stamp}.json`, JSON.stringify(recipes, null, 2));
-    toast("Backup downloaded 💾");
+    toast("Backup downloaded");
   }
 
   // Account bookkeeping that must not travel with a backup.
@@ -1018,7 +1143,7 @@
     }
     const skipped = incoming.length - fresh.length;
     toast(`Added ${fresh.length} recipe${fresh.length === 1 ? "" : "s"}` +
-      (skipped ? `, skipped ${skipped} you already have` : " ✅"));
+      (skipped ? `, skipped ${skipped} you already have` : ""));
   }
 
   // A corrections file edits recipes in place. Each change names the value it
@@ -1040,7 +1165,7 @@
     const removals = recipes.filter((r) => remove.some((x) => matchesSample(x, r) &&
       (!x.onlyIfDuplicate || recipes.some((o) => o.title === x.title && !matchesSample(x, o)))));
     if (!edits.size && !removals.length) {
-      toast(skipped ? `Nothing changed: ${skipped} no longer match` : "Everything is already up to date ✅");
+      toast(skipped ? `Nothing changed: ${skipped} no longer match` : "Everything is already up to date");
       return;
     }
     const names = removals.map((r) => `• ${r.title}` +
@@ -1058,7 +1183,7 @@
       save();
       goHome();
     }
-    toast(`Corrected ${edits.size}, removed ${removals.length} ✅`);
+    toast(`Corrected ${edits.size}, removed ${removals.length}`);
   }
 
   function clearAll() {
@@ -1117,7 +1242,7 @@
     list.querySelectorAll("[data-accept]").forEach((btn) =>
       btn.addEventListener("click", () => {
         const req = requests.find((r) => r.id === btn.dataset.accept);
-        Cloud.acceptFriendRequest(req).then(() => toast("Friend added 🌿"));
+        Cloud.acceptFriendRequest(req).then(() => toast("Friend added"));
       }));
     list.querySelectorAll("[data-decline]").forEach((btn) =>
       btn.addEventListener("click", () => Cloud.declineFriendRequest(btn.dataset.decline)));
@@ -1135,7 +1260,7 @@
       if (found.uid === Cloud.getCurrentUser().uid) { $("#friendAddError").textContent = "That's you!"; $("#friendAddError").hidden = false; return; }
       await Cloud.sendFriendRequest(found.uid);
       e.target.reset();
-      toast("Friend request sent 📨");
+      toast("Friend request sent");
     } catch (err) {
       // A pending request between these two users already exists (either
       // direction) — Firestore rejects the second write as permission-denied
@@ -1230,7 +1355,7 @@
     try {
       await Cloud.saveCollection({ name, recipeIds: [] });
       e.target.reset();
-      toast("Collection created 📁");
+      toast("Collection created");
     } catch (err) {
       console.error(err);
       toast("Couldn't create the collection — please try again.");
@@ -1249,7 +1374,7 @@
           return `<li>
             <span>${esc(c.name)}</span>
             <button class="btn ${inCollection ? "btn-primary" : "btn-ghost"}" data-toggle="${esc(c.id)}">
-              ${inCollection ? "✓ Added" : "Add"}
+              ${inCollection ? "Added" : "Add"}
             </button>
           </li>`;
         }).join("")
@@ -1301,20 +1426,13 @@
         <div class="recipe-grid" id="sharedGrid"></div>
       </main>`;
     const grid = $("#sharedGrid");
-    grid.innerHTML = sharedRecipes.map((r) => `
-      <article class="card" data-id="${esc(r.id)}" tabindex="0" role="button" aria-label="${esc(r.title)}">
-        <div class="card-photo${r.image ? "" : " no-photo"}">${r.image ? `<img src="${esc(r.image)}" loading="lazy" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}</div>
-        <div class="card-body">
-          <h3 class="card-title">${esc(r.title)}</h3>
-          ${r.description ? `<p class="card-desc">${esc(r.description)}</p>` : ""}
-        </div>
-      </article>`).join("");
+    grid.innerHTML = sharedRecipes.map(cardHtml).join("");
     $$(".card", grid).forEach((c) => c.addEventListener("click", () => {
       const r = sharedRecipes.find((x) => x.id === c.dataset.id);
       $("main").innerHTML = "";
       const wrap = document.createElement("div");
       wrap.className = "wrap";
-      wrap.innerHTML = `<button class="back-link">← Back to the collection</button><div id="recipeBody">${recipeCardHtml(r)}</div>`;
+      wrap.innerHTML = `<button class="back-link">${icon("back")} Back to the collection</button><div id="recipeBody">${recipeCardHtml(r)}</div>`;
       $("main").appendChild(wrap);
       wrap.querySelectorAll(".recipe-actions .btn:not(#cookBtn)").forEach((b) => b.remove());
       wrap.querySelector(".back-link").onclick = () => { setCooking(false); renderSharedCollectionView(result); };
@@ -1345,7 +1463,7 @@
     if ((history.state || {}).view !== "friend") return; // moved on while loading
     const view = $("#recipeView");
     view.innerHTML = `
-      <button class="back-link" id="backBtn">← Back to all recipes</button>
+      <button class="back-link" id="backBtn">${icon("back")} All recipes</button>
       <div class="grid-head">
         <h1>${esc(username)}'s Recipes</h1>
         <p class="grid-count">${friendRecipes.length} recipe${friendRecipes.length === 1 ? "" : "s"}</p>
@@ -1356,16 +1474,7 @@
     $("#backBtn").onclick = goHome;
 
     const grid = $("#friendGrid");
-    grid.innerHTML = friendRecipes.map((r) => `
-      <article class="card" data-id="${esc(r.id)}" tabindex="0" role="button" aria-label="${esc(r.title)}">
-        <div class="card-photo${r.image ? "" : " no-photo"}">
-          ${r.image ? `<img src="${esc(r.image)}" loading="lazy" alt="${esc(r.title)}" />` : `<span class="placeholder">🍽️</span>`}
-        </div>
-        <div class="card-body">
-          <h3 class="card-title">${esc(r.title)}</h3>
-          ${r.description ? `<p class="card-desc">${esc(r.description)}</p>` : ""}
-        </div>
-      </article>`).join("") || `<p style="color:var(--ink-soft);">Nothing shared with you yet.</p>`;
+    grid.innerHTML = friendRecipes.map(cardHtml).join("") || `<p style="color:var(--ink-soft);">Nothing shared with you yet.</p>`;
 
     $$(".card", grid).forEach((c) => c.addEventListener("click", () => {
       const r = friendRecipes.find((x) => x.id === c.dataset.id);
@@ -1379,7 +1488,7 @@
     pushView({ view: "friendRecipe", id: r.id });
     const view = $("#recipeView");
     view.innerHTML = `
-      <button class="back-link" id="backBtn">← Back</button>
+      <button class="back-link" id="backBtn">${icon("back")} Back</button>
       <div id="recipeBody"></div>
     `;
     $("#recipeBody").innerHTML = recipeCardHtml(r);
@@ -1405,8 +1514,9 @@
 
   // ---------- Wire up ----------
   function init() {
+    $$("[data-icon]").forEach((el) => el.insertAdjacentHTML("afterbegin", icon(el.dataset.icon)));
     $("#addRecipeBtn").onclick = () => openEditor();
-    $("#homeLink").onclick = (e) => { e.preventDefault(); searchTerm = ""; $("#searchInput").value = ""; activeTag = "All"; homeScroll = 0; goHome(); };
+    $("#homeLink").onclick = (e) => { e.preventDefault(); showOnly({}); };
     $("#closeEditor").onclick = closeEditor;
     $("#cancelEditor").onclick = closeEditor;
     $("#recipeForm").addEventListener("submit", submitForm);
@@ -1422,16 +1532,24 @@
 
     $("#searchInput").addEventListener("input", (e) => {
       searchTerm = e.target.value.trim();
+      // Search the whole book, not only the open tab.
+      if (searchTerm && (activeChapter || activeTag || activeCook)) {
+        activeChapter = activeTag = activeCook = "";
+        renderFilters();
+      }
       if (!$("#recipeView").hidden) goHome();
       renderGrid();
     });
 
     $("#tagFilters").addEventListener("click", (e) => {
+      const tab = e.target.closest(".tab");
+      if (tab) showOnly({ chapter: tab.dataset.chapter });
+    });
+    $("#refine").addEventListener("click", (e) => {
       const chip = e.target.closest(".chip");
       if (!chip) return;
-      activeTag = chip.dataset.tag;
-      renderFilters();
-      renderGrid();
+      const tag = chip.dataset.tag === activeTag ? "" : chip.dataset.tag;
+      showOnly({ chapter: activeChapter, tag });
     });
 
     // menu
@@ -1439,7 +1557,7 @@
     menuBtn.onclick = (e) => { e.stopPropagation(); const open = menuList.hidden; menuList.hidden = !open; menuBtn.setAttribute("aria-expanded", String(open)); };
     document.addEventListener("click", () => { menuList.hidden = true; menuBtn.setAttribute("aria-expanded", "false"); });
     menuList.addEventListener("click", (e) => {
-      const action = e.target.dataset.action;
+      const { action } = (e.target.closest("[data-action]") || { dataset: {} }).dataset;
       if (!action) return;
       ({ export: exportAll, import: () => $("#importFile").click(), clearAll, install: installApp, account: openAccountSettings, friends: openFriendsModal, collections: openCollectionsModal }[action] || (() => {}))();
     });

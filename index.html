@@ -7,13 +7,13 @@
   <meta name="description" content="A personal online cookbook — find, share, and print your favorite recipes." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Nunito+Sans:wght@400;600;700&family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..600&family=Nunito+Sans:wght@400;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
 
   <!-- ===== PWA / installability ===== -->
   <link rel="manifest" href="manifest.webmanifest" />
-  <meta name="theme-color" content="#6ba04a" />
+  <meta name="theme-color" content="#3d6628" />
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -25,7 +25,7 @@
   <header class="site-header">
     <div class="wrap header-inner">
       <a href="#" class="brand" id="homeLink">
-        <span class="brand-mark">🌿</span>
+        <img class="brand-mark" src="assets/icon.svg" alt="" width="46" height="46" />
         <span class="brand-text">
           <span class="brand-title">The Pistachio Kitchen</span>
           <span class="brand-sub">a personal cookbook</span>
@@ -33,21 +33,21 @@
       </a>
       <div class="header-actions">
         <label class="search">
-          <span class="search-icon" aria-hidden="true">🔍</span>
-          <input type="search" id="searchInput" placeholder="Search recipes…" aria-label="Search recipes" />
+          <span class="search-icon" data-icon="search"></span>
+          <input type="search" id="searchInput" placeholder="Search recipes, cooks, ingredients" aria-label="Search recipes" />
         </label>
         <button type="button" class="sync-status" id="syncStatus" hidden></button>
-        <button class="btn btn-primary" id="addRecipeBtn">+ Add Recipe</button>
+        <button class="btn btn-primary" id="addRecipeBtn" data-icon="plus"> Add Recipe</button>
         <div class="menu">
-          <button class="btn btn-ghost" id="menuBtn" aria-label="Menu" aria-haspopup="true" aria-expanded="false">⋯</button>
+          <button class="btn btn-ghost" id="menuBtn" aria-label="Menu" aria-haspopup="true" aria-expanded="false" data-icon="more"></button>
           <div class="menu-list" id="menuList" hidden>
-            <button data-action="account">👤  Account / Sync…</button>
-            <button data-action="friends">🧑‍🤝‍🧑  Friends…</button>
-            <button data-action="collections">📁  Collections…</button>
-            <button data-action="install" hidden>📲  Install app</button>
-            <button data-action="export">⬇️  Backup / Export</button>
-            <button data-action="import">⬆️  Import backup</button>
-            <button data-action="clearAll" class="danger">🗑️  Remove all recipes</button>
+            <button data-action="account" data-icon="account">Account and sync</button>
+            <button data-action="friends" data-icon="friends">Friends</button>
+            <button data-action="collections" data-icon="folder">Collections</button>
+            <button data-action="install" data-icon="phone" hidden>Install app</button>
+            <button data-action="export" data-icon="download">Back up recipes</button>
+            <button data-action="import" data-icon="upload">Import recipes</button>
+            <button data-action="clearAll" data-icon="trash" class="danger">Remove all recipes</button>
           </div>
         </div>
       </div>
@@ -66,7 +66,8 @@
         <h1 id="gridTitle">All Recipes</h1>
         <p class="grid-count" id="gridCount"></p>
       </div>
-      <div class="recipe-grid" id="recipeGrid"></div>
+      <div class="refine" id="refine" hidden></div>
+      <div id="recipeGrid"></div>
       <div class="empty-state" id="emptyState" hidden></div>
     </section>
 
@@ -76,7 +77,7 @@
 
   <footer class="site-footer">
     <div class="wrap">
-      <p>Made with 🌿 &nbsp;•&nbsp; <span id="storageNote">Your recipes are saved right here in your browser.</span></p>
+      <p><span id="storageNote">Your recipes are saved right here in your browser.</span></p>
     </div>
   </footer>
 
@@ -85,7 +86,7 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="editorTitle">
       <div class="modal-head">
         <h2 id="editorTitle">Add a Recipe</h2>
-        <button class="icon-btn" id="closeEditor" aria-label="Close">✕</button>
+        <button class="icon-btn" id="closeEditor" aria-label="Close" data-icon="close"></button>
       </div>
       <form id="recipeForm" class="modal-body">
         <div class="field">
@@ -130,9 +131,9 @@
         <div class="field">
           <label for="f-visibility">Who can see this recipe?</label>
           <select id="f-visibility" name="visibility">
-            <option value="private">🔒 Private — only me</option>
-            <option value="friends">👥 Friends — me + my friends</option>
-            <option value="public">🌍 Public — anyone</option>
+            <option value="private">Private: only me</option>
+            <option value="friends">Friends: me and my friends</option>
+            <option value="public">Public: anyone</option>
           </select>
         </div>
 
@@ -169,7 +170,7 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="accountModalTitle">
       <div class="modal-head">
         <h2 id="accountModalTitle">Account</h2>
-        <button class="icon-btn" id="closeAccountModal" aria-label="Close">✕</button>
+        <button class="icon-btn" id="closeAccountModal" aria-label="Close" data-icon="close"></button>
       </div>
       <div class="modal-body">
         <div id="authSignedOut">
@@ -257,7 +258,7 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="friendsModalTitle">
       <div class="modal-head">
         <h2 id="friendsModalTitle">Friends</h2>
-        <button class="icon-btn" id="closeFriendsModal" aria-label="Close">✕</button>
+        <button class="icon-btn" id="closeFriendsModal" aria-label="Close" data-icon="close"></button>
       </div>
       <div class="modal-body">
         <form id="addFriendForm" class="field-row" style="align-items:flex-end;">
@@ -285,7 +286,7 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="collectionsModalTitle">
       <div class="modal-head">
         <h2 id="collectionsModalTitle">Collections</h2>
-        <button class="icon-btn" id="closeCollectionsModal" aria-label="Close">✕</button>
+        <button class="icon-btn" id="closeCollectionsModal" aria-label="Close" data-icon="close"></button>
       </div>
       <div class="modal-body">
         <form id="newCollectionForm" class="field-row" style="align-items:flex-end;">
@@ -305,7 +306,7 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addToCollectionTitle">
       <div class="modal-head">
         <h2 id="addToCollectionTitle">Add to collection</h2>
-        <button class="icon-btn" id="closeAddToCollectionModal" aria-label="Close">✕</button>
+        <button class="icon-btn" id="closeAddToCollectionModal" aria-label="Close" data-icon="close"></button>
       </div>
       <div class="modal-body">
         <ul class="friend-list" id="addToCollectionList"></ul>
@@ -321,7 +322,7 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="installModalTitle">
       <div class="modal-head">
         <h2 id="installModalTitle">Install the app</h2>
-        <button class="icon-btn" id="closeInstallModal" aria-label="Close">✕</button>
+        <button class="icon-btn" id="closeInstallModal" aria-label="Close" data-icon="close"></button>
       </div>
       <div class="modal-body">
         <ol class="install-steps">

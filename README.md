@@ -5,9 +5,10 @@ A family cookbook that installs like an app. Plain HTML, CSS and JavaScript with
 ## Use it
 
 - **Install**: open the site, then **⋯ menu → Install app** (on an iPhone or iPad this shows the Add to Home Screen steps).
+- **Chapters**: a recipe files itself under a tab by its tags (Soup, Main Dish, Dessert and so on). Tap a cook's name on a recipe to see everything from them.
 - **Offline**: once your recipes have loaded while signed in, they open without a connection. Anything you add or change offline syncs later.
 - **Cook mode**: bigger text and the screen stays on. Tap ingredients and steps to tick them off.
-- **Backup / Export** saves every recipe to a file. **Import** adds them back and skips exact copies. It also accepts a corrections file, which edits existing recipes in place and leaves alone any that were changed by hand.
+- **Back up recipes** saves every recipe to a file. **Import recipes** adds them back and skips exact copies. It also accepts a corrections file, which edits existing recipes in place and leaves alone any that were changed by hand.
 
 Without an account, recipes are stored only in that browser.
 
