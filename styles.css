@@ -365,6 +365,9 @@ button.chapter-label:hover, button.cook:hover { opacity: .75; }
 .friend-list .friend-name { font-weight: 700; cursor: pointer; }
 .friend-list .friend-name:hover { color: var(--pistachio-dark); }
 .friend-actions { display: flex; gap: 8px; }
+.share-all { display: flex; align-items: flex-start; gap: 12px; margin-top: 24px; font-size: 14px; color: var(--ink-soft); cursor: pointer; }
+.share-all input { flex: none; width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--pistachio-dark); }
+.share-all strong { display: block; color: var(--ink); }
 
 /* ===== Collections ===== */
 .collection-row { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 10px; }

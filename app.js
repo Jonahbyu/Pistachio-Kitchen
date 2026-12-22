@@ -163,6 +163,8 @@
         if (unsubFriends) { unsubFriends(); unsubFriends = null; }
         if (unsubRequests) { unsubRequests(); unsubRequests = null; }
         if (unsubCollections) { unsubCollections(); unsubCollections = null; }
+        if (unsubShareAll) { unsubShareAll(); unsubShareAll = null; }
+        shareAll = false;
         cloudMode = false;
         recipes = load();
         recipesLoaded = true;
@@ -937,7 +939,7 @@
       }
     } else {
       $("#editorTitle").textContent = "Add a Recipe";
-      form.visibility.value = "private";
+      form.visibility.value = shareAll ? "friends" : "private";
     }
     $("#removeImage").hidden = !form.dataset.image;
     openModal("editorModal", closeEditor);
@@ -1131,6 +1133,7 @@
     if (cloudMode) {
       let n = 0;
       for (const { id, ...fields } of fresh) {
+        if (shareAll && fields.visibility !== "public") fields.visibility = "friends";
         setSyncStatus("syncing", `Adding ${++n}/${fresh.length}…`);
         await settle(Cloud.saveRecipe(fields));
       }
@@ -1199,6 +1202,8 @@
   let unsubFriends = null;
   let unsubRequests = null;
   let friendsCache = [];
+  let unsubShareAll = null;
+  let shareAll = false; // new recipes start out visible to friends
 
   function initFriendsUI() {
     if (unsubFriends) unsubFriends();
@@ -1211,6 +1216,35 @@
       (requests) => renderFriendRequests(requests),
       (err) => console.error(err)
     );
+    if (unsubShareAll) unsubShareAll();
+    shareAll = false;
+    unsubShareAll = Cloud.watchShareAll(
+      (on) => { shareAll = on; if (!$("#shareAllToggle").disabled) $("#shareAllToggle").checked = on; },
+      (err) => console.error(err)
+    );
+  }
+
+  async function changeShareAll(e) {
+    const box = e.target;
+    const on = box.checked;
+    if (needsConnection()) { box.checked = !on; return; }
+    if (!on && !confirm("Stop sharing your cookbook?\n\nEvery recipe shared with friends becomes private again.")) {
+      box.checked = true;
+      return;
+    }
+    box.disabled = true;
+    try {
+      const n = await Cloud.setShareAll(on);
+      shareAll = on;
+      const count = `${n} recipe${n === 1 ? "" : "s"}`;
+      toast(on ? `Your friends can now see your cookbook (${count} updated)` : `Your cookbook is private again (${count} updated)`);
+    } catch (err) {
+      console.error(err);
+      toast("Couldn't update sharing. Please try again.");
+    } finally {
+      box.disabled = false;
+      box.checked = shareAll;
+    }
   }
 
   function renderFriendsList() {
@@ -1590,6 +1624,7 @@
 
     $("#closeFriendsModal").onclick = closeFriendsModal;
     $("#addFriendForm").addEventListener("submit", submitAddFriend);
+    $("#shareAllToggle").addEventListener("change", changeShareAll);
     $("#friendsModal").addEventListener("click", (e) => { if (e.target.id === "friendsModal") closeFriendsModal(); });
 
     $("#closeCollectionsModal").onclick = closeCollectionsModal;

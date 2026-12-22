@@ -320,6 +320,33 @@
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   }
 
+  // Sharing the whole cookbook with friends is a preference on the profile
+  // (so new recipes follow it on every device) plus the ordinary "friends"
+  // visibility on each recipe, which is what firestore.rules checks.
+  function watchShareAll(onChange, onError) {
+    return db.collection("users").doc(currentUser.uid)
+      .onSnapshot((doc) => onChange(!!(doc.exists && doc.data().shareWithFriends)), onError);
+  }
+
+  // Public recipes are left alone. The preference goes in the last batch, so
+  // it only reads as on once every recipe has moved.
+  async function setShareAll(on) {
+    const uid = currentUser.uid;
+    const snap = await recipesCollection().where("ownerId", "==", uid).get({ source: "server" });
+    const docs = snap.docs.filter((d) => {
+      const visibility = d.data().visibility || "private";
+      return visibility === (on ? "private" : "friends");
+    });
+    for (let i = 0; ; i += 400) {
+      const batch = db.batch();
+      docs.slice(i, i + 400).forEach((d) => batch.update(d.ref, { visibility: on ? "friends" : "private" }));
+      const last = i + 400 >= docs.length;
+      if (last) batch.set(db.collection("users").doc(uid), { shareWithFriends: on }, { merge: true });
+      await batch.commit();
+      if (last) return docs.length;
+    }
+  }
+
   async function lookupUsername(username) {
     const doc = await db.collection("usernames").doc(username).get();
     if (!doc.exists) return null;
@@ -579,6 +606,8 @@
     saveRecipe,
     deleteRecipeDoc,
     fetchFriendRecipes,
+    watchShareAll,
+    setShareAll,
     lookupUsername,
     sendFriendRequest,
     watchIncomingRequests,
